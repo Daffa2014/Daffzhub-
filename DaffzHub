@@ -91,6 +91,29 @@ function DHLog.Set(on)
     if DHLog.On then DHLog.Add("info", "console log turned on") end
 end
 
+-- the last few problems, kept only in memory for the Feedback report (player name removed)
+DHLog.Recent = DHLog.Recent or {}
+if not DHLog.RecWrapped then
+    DHLog.RecWrapped = true
+    local orig = DHLog.Add
+    DHLog.Add = function(lvl, text)
+        pcall(function()
+            if lvl == "info" then return end
+            local t = tostring(text)
+            local me = game:GetService("Players").LocalPlayer
+            if me then
+                for _, n in ipairs({me.Name, me.DisplayName}) do
+                    if n and #n > 2 then t = string.gsub(t, string.gsub(n, "%p", "%%%0"), "<me>") end
+                end
+            end
+            local R = DHLog.Recent
+            R[#R + 1] = os.date("%H:%M:%S") .. " " .. tostring(lvl) .. " " .. string.sub(t, 1, 150)
+            if #R > 5 then table.remove(R, 1) end
+        end)
+        return orig(lvl, text)
+    end
+end
+
 if not DHLog.Started then
     DHLog.Started = true
     task.spawn(function()
@@ -411,6 +434,7 @@ errorPopupThread = nil
 DHBoot = DHBoot or {}
 DHBoot.Stage = "Starting"
 DHBoot.LastMove = os.clock()
+DHBoot.T0 = DHBoot.T0 or os.clock()
 CurrentLoadPct = 0
 
 -- the status box under the floating button: loading stage / slow warning / error (tap it to delete the GUI)
@@ -24853,7 +24877,23 @@ function DHMsg.Build()
         nm.TextTruncate = Enum.TextTruncate.AtEnd
         nm.Text = m.name
         if DHRole and m.role then pcall(DHRole.Pill, head, nm, m.role) end
-        if not mine then
+        if m.role == "bot" then
+            nm.TextColor3 = Color3.fromRGB(80, 220, 255)
+            nm.Size = UDim2.new(0, 70, 1, 0)
+            photo.BackgroundColor3 = Color3.fromRGB(20, 110, 140)
+            fl.Text = "B"
+            local tg = Instance.new("TextLabel", head)
+            tg.Size = UDim2.new(0, 28, 0, 13)
+            tg.Position = UDim2.new(0, 74, 0.5, -6)
+            tg.BackgroundColor3 = Color3.fromRGB(20, 110, 140)
+            tg.BorderSizePixel = 0
+            tg.Font = Enum.Font.GothamBold
+            tg.TextSize = 9
+            tg.TextColor3 = Color3.new(1, 1, 1)
+            tg.Text = "BOT"
+            Instance.new("UICorner", tg).CornerRadius = UDim.new(0, 4)
+        end
+        if not mine and m.role ~= "bot" then
             local mb = Btn(head, "Mute", 38, 14)
             mb.AnchorPoint = Vector2.new(1, 0.5)
             mb.Position = UDim2.new(1, 0, 0.5, 0)
@@ -24886,6 +24926,37 @@ function DHMsg.Build()
             local old = table.remove(list, 1)
             pcall(function() old.row:Destroy() end)
         end
+    end
+
+    -- ---------- DaffzBot: local helper bot (commands work in every mode, nothing is sent to a server) ----------
+    DHMsg.Welcomed = {}
+    function DHMsg.BotSay(key, text)
+        local n = (DHMsg.Last[key] or 0) + 1
+        DHMsg.AddMsg(key, {id = n, name = "DaffzBot", body = text, role = "bot", uid = 0}, false)
+        if DHMsg.ToBottom then pcall(DHMsg.ToBottom, key) end
+    end
+    function DHMsg.BotCmd(key, text)
+        local cmd = string.lower(string.match(text, "^/(%a+)") or "")
+        local P = game:GetService("Players")
+        local out
+        if cmd == "help" then
+            out = "Commands: /help /rules /online /ping /version /time. Only you see my replies to commands."
+        elseif cmd == "rules" then
+            out = "Be kind. No links, no spam, no personal info. Repeated messages are blocked and rule breakers get a timeout."
+        elseif cmd == "online" then
+            out = "Players in this server: " .. #P:GetPlayers()
+        elseif cmd == "ping" then
+            local okp, pg = pcall(function() return math.floor(P.LocalPlayer:GetNetworkPing() * 2000) end)
+            out = "Ping: " .. (okp and (pg .. " ms") or "unknown")
+        elseif cmd == "version" then
+            out = "DaffzHub version " .. tostring(DHVersionNumber)
+        elseif cmd == "time" then
+            out = "UTC time: " .. os.date("!%H:%M")
+        else
+            return false
+        end
+        DHMsg.BotSay(key, out)
+        return true
     end
 
     -- ---------- consent panel (covers everything until the user agrees) ----------
@@ -25036,6 +25107,10 @@ function DHMsg.Build()
     local function Send()
         local key = DHMsg.Cur
         if not DHMsg.Agreed or DHMsg.Sending then return end
+        if string.sub(Input.Text, 1, 1) == "/" then
+            local okc, hit = pcall(DHMsg.BotCmd, key, Input.Text)
+            if okc and hit then Input.Text = "" return end
+        end
         if not DHMsg.On[key] then
             DHMsg.SetStatus("Turn " .. DHMsg.M[key].label .. " ON first.", Color3.fromRGB(255, 200, 100))
             return
@@ -25083,6 +25158,13 @@ function DHMsg.Build()
     DHMsg.OnShow = function()
         DHMsg.Start()
         DHMsg.Select(DHMsg.Cur)
+        local k = DHMsg.Cur
+        if DHMsg.Agreed and not DHMsg.Welcomed[k] then
+            DHMsg.Welcomed[k] = true
+            task.delay(0.4, function()
+                pcall(DHMsg.BotSay, k, "Hi, I am DaffzBot. Type /help to see my commands. I also warn about spam and links.")
+            end)
+        end
     end
 
     for _, m in ipairs(DHMsg.Modes) do DHMsg.ResetEmpty(m.key) end
@@ -27482,6 +27564,142 @@ pcall(DHTr.Build2)
 -- ================================================
 DHFb = {Kind = "bug", Name = false, Last = 0}
 
+-- REPORT DETAILS: what is added to a Feedback note by itself, so the user only has to write one line
+function DHFb.Active()
+    local list, seen = {}, {}
+    local function put(n)
+        n = string.gsub(tostring(n or ""), "^%s+", "")
+        n = string.gsub(n, "%s+$", "")
+        if n == "" or n == "ON" or n == "OFF" or #n > 40 or seen[n] then return end
+        seen[n] = true
+        list[#list + 1] = n
+    end
+    pcall(function()
+        for name, api in pairs(DHMods.Reg or {}) do
+            if type(api) == "table" and api.On == true then put(name) end
+        end
+    end)
+    pcall(function()
+        if DHCam and DHCam.Zoom and DHCam.Zoom.On then put("Zoom Unlock") end
+        if DHInv and DHInv.Active then put("Invisible") end
+        if DHDum and DHDum.Ctl then put("Dummy control") end
+    end)
+    -- every ON switch in every tab (also tabs that are not open now), read from the window itself
+    pcall(function()
+        local green = Color3.fromRGB(40, 170, 80)
+        local function label(par)
+            for _, c in ipairs(par:GetChildren()) do
+                if c:IsA("TextLabel") and c.Text ~= "" and c.Text ~= "ON" and c.Text ~= "OFF" then return c.Text end
+            end
+        end
+        for _, d in ipairs(Main:GetDescendants()) do
+            if d:IsA("TextButton") then
+                local t = d.Text
+                local nm = string.match(t, "^(.-):%s*ON$")
+                if nm and nm ~= "" then
+                    put(nm)
+                elseif t == "ON" then
+                    put(label(d.Parent))
+                elseif t == "" and d.BackgroundColor3 == green and d.Size.X.Offset == 38 and d.Size.Y.Offset == 20 then
+                    put(label(d.Parent))
+                end
+            end
+        end
+    end)
+    table.sort(list)
+    return list
+end
+
+function DHFb.Measure()
+    local n = 0
+    local conn = game:GetService("RunService").Heartbeat:Connect(function() n = n + 1 end)
+    task.wait(0.6)
+    conn:Disconnect()
+    return math.floor(n / 0.6 + 0.5)
+end
+
+function DHFb.Context()
+    local L = {}
+    local function add(k, v) L[#L + 1] = k .. ": " .. tostring(v) end
+    local Pl = game:GetService("Players")
+    local me = Pl.LocalPlayer
+    pcall(function() add("Time", os.date("!%Y-%m-%d %H:%M:%S") .. " UTC (local " .. os.date("%H:%M") .. ")") end)
+    add("Version", DHVersionNumber)
+    pcall(function()
+        local n, v = "unknown", ""
+        local f = identifyexecutor or getexecutorname
+        if f then
+            local a, b = f()
+            n, v = tostring(a or "unknown"), b and tostring(b) or ""
+        end
+        add("Executor", n .. (v ~= "" and (" " .. v) or ""))
+    end)
+    pcall(function()
+        local U = game:GetService("UserInputService")
+        local vp = workspace.CurrentCamera.ViewportSize
+        add("Device", (U.TouchEnabled and "touch" or "") .. (U.KeyboardEnabled and (U.TouchEnabled and "+keyboard" or "pc") or "") .. " " .. math.floor(vp.X) .. "x" .. math.floor(vp.Y))
+    end)
+    pcall(function()
+        add("Map", tostring(game.Name) .. " | place " .. game.PlaceId .. " | players " .. #Pl:GetPlayers() .. " | job " .. string.sub(tostring(game.JobId), 1, 8))
+    end)
+    pcall(function()
+        local act = DHFb.Active()
+        if #act == 0 then add("Active", "none") return end
+        local line = "Active (" .. #act .. "): "
+        for i, n in ipairs(act) do
+            local piece = n .. (i < #act and ", " or "")
+            if #line + #piece > 380 then
+                L[#L + 1] = line
+                line = "  "
+            end
+            line = line .. piece
+        end
+        L[#L + 1] = line
+    end)
+    pcall(function()
+        local tab = "unknown"
+        for _, b in ipairs(TabFrame:GetChildren()) do
+            if b:IsA("TextButton") and b.BackgroundColor3 == Color3.fromRGB(255, 255, 255) then tab = b.Text break end
+        end
+        add("Tab", tab)
+    end)
+    pcall(function()
+        local R = DHLog.Recent or {}
+        add("Errors", #R == 0 and "none" or #R)
+        for i = math.max(1, #R - 2), #R do L[#L + 1] = "  " .. R[i] end
+    end)
+    pcall(function()
+        local ch = me.Character
+        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+        if not hum then add("Character", "none") return end
+        local root = hum.RootPart
+        add("Character", hum.RigType.Name .. " | speed " .. math.floor(hum.WalkSpeed) .. " | jump " .. (hum.UseJumpPower and math.floor(hum.JumpPower) or ("h" .. math.floor(hum.JumpHeight))) .. " | hp " .. math.floor(hum.Health) .. "/" .. math.floor(hum.MaxHealth) .. " | " .. hum:GetState().Name .. (hum.Sit and " | sit" or "") .. (hum.PlatformStand and " | platformstand" or "") .. (root and root.Anchored and " | anchored" or ""))
+    end)
+    pcall(function()
+        local missing, failed = {}, {}
+        local rep = DHHome and DHHome.Report and DHHome.Report()
+        if not rep then add("Executor support", "not checked") return end
+        for line in string.gmatch(rep, "[^\n]+") do
+            local m = string.match(line, "^MISSING%s+(.+)$")
+            if m then missing[#missing + 1] = m end
+            local f = string.match(line, "^FAILED%s+(.+)$")
+            if f then failed[#failed + 1] = f end
+        end
+        if #missing == 0 and #failed == 0 then add("Executor support", "all functions available") return end
+        add("Executor support", (#missing > 0 and ("missing " .. table.concat(missing, ", ")) or "") .. (#failed > 0 and ((#missing > 0 and " | " or "") .. "failed " .. table.concat(failed, ", ")) or ""))
+    end)
+    pcall(function()
+        local fps = DHFb.Measure()
+        local ping = math.floor((me:GetNetworkPing() or 0) * 1000 + 0.5)
+        add("FPS / Ping", fps .. " / " .. ping .. " ms")
+    end)
+    pcall(function()
+        local up = math.floor(os.clock() - (DHBoot and DHBoot.T0 or os.clock()))
+        add("Hub running", math.floor(up / 60) .. "m " .. (up % 60) .. "s")
+    end)
+    return table.concat(L, "\n")
+end
+
 function DHFb.Build()
     if not CreditScroll then return end
     local old = CreditScroll:FindFirstChild("DH_Feedback")
@@ -27605,7 +27823,7 @@ function DHFb.Build()
     status.TextXAlignment = Enum.TextXAlignment.Left
     status.Text = ""
 
-    Lbl("Also sent: hub version, game id, executor name and touch or pc. Do not write passwords or private info.", 9, GRAY, false)
+    Lbl("Also sent for the developer: time, hub version, executor, device, map, active features, open tab, last errors, character type, executor support, FPS and ping, how long the hub ran. No chat and no account data. Do not write passwords or private info.", 9, GRAY, false)
 
     local busy = false
     local function Say(t, c) status.Text = t status.TextColor3 = c or GRAY end
@@ -27631,6 +27849,7 @@ function DHFb.Build()
         busy = true
         Say("Sending...", GRAY)
         task.spawn(function()
+            pcall(function() body.ctx = DHFb.Context() end)
             local data, err = DHMsg.Call(body)
             busy = false
             if data and data.ok then
