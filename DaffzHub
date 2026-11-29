@@ -417,7 +417,7 @@ ErrorIndicator.Font = Enum.Font.GothamBold
 ErrorIndicator.TextSize = 12
 ErrorIndicator.TextColor3 = Color3.fromRGB(230, 230, 235)
 ErrorIndicator.TextTruncate = Enum.TextTruncate.AtEnd
-ErrorIndicator.ZIndex = 20
+ErrorIndicator.ZIndex = 1   -- same layer as the floating button, so the hub window always draws above it
 Instance.new("UICorner", ErrorIndicator).CornerRadius = UDim.new(0, 6)
 -- the box sits right under the floating button and follows it when the button is moved
 function DHBoot.ChipPlace()
@@ -28733,7 +28733,7 @@ end
     DHMods.AddToggle("Speed Glitch", "Normal speed on the ground, faster only while in the air", DHMods.SpeedGlitchSet)
     DHMods.AddToggle("Double Jump", "One extra jump in the air, refilled when you land", DHMods.DoubleJumpSet)
     DHMods.AddToggle("Wall Walk", "Walk into a wall to climb walls and ceilings like a spider, jump to let go", DHMods.WallWalkSet)
-    DHMods.AddToggle("Wall Walk Camera", "Rolls the camera with the wall so ceilings look like floors (beta)", DHMods.WwCamSet)
+    DHMods.AddToggle("Wall Walk Camera", "Rolls the camera with the wall so ceilings look like floors", DHMods.WwCamSet)
     DHMods.AddToggle("Noclip", "Walk through walls and objects", DHMods.NoclipSet)
 
     ScreenGui.Destroying:Connect(function()
@@ -28758,7 +28758,7 @@ function DHMods.AddSlider(name, min, max, default, step, fmt, onChange)
     S.Set(default)
 end
 
--- ---------- God Mode (beta): works on your side only ----------
+-- ---------- God Mode: works on your side only ----------
 -- Health lock, no death, your parts ignore touch and laser rays, and kill-parts are switched off for touch.
 -- Everything it changes is written down first, so OFF puts it all back. (all global: DHGod, 200 locals limit)
 DHGod = {On = false, Cfg = {touch = true, ray = true, kill = true, nodeath = true}, Conns = {}, CConns = {}, IReg = {}, KReg = {}, HReg = {}, DeadOff = {}, Queue = {}, Qi = 1, Token = 0}
@@ -28999,51 +28999,10 @@ end
 
 pcall(BuildModsAirSpeed)
 
--- ---------- Fast Respawn (beta): tries to skip the wait after you die ----------
-function DHMods.FastRespawnSet(on)
-    if DHMods.FrConn then
-        DHMods.FrConn:Disconnect()
-        DHMods.FrConn = nil
-    end
-    if DHMods.FrDied then
-        DHMods.FrDied:Disconnect()
-        DHMods.FrDied = nil
-    end
-    if not on then return end
-
-    local function Hook(char)
-        if DHMods.FrDied then
-            DHMods.FrDied:Disconnect()
-            DHMods.FrDied = nil
-        end
-        local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
-        if not hum then return end
-        DHMods.FrDied = hum.Died:Connect(function()
-            if tick() - (DHMods.FrLast or 0) < 2 then return end
-            DHMods.FrLast = tick()
-            task.defer(function()
-                -- the same character swap the "respawn" command of popular admin scripts uses
-                pcall(function()
-                    char:ClearAllChildren()
-                    local tmp = Instance.new("Model")
-                    tmp.Parent = workspace
-                    Player.Character = tmp
-                    task.wait()
-                    Player.Character = char
-                    tmp:Destroy()
-                end)
-            end)
-        end)
-    end
-
-    if Player.Character then Hook(Player.Character) end
-    DHMods.FrConn = Player.CharacterAdded:Connect(Hook)
-end
-
 function BuildModsPart3()
     if not DHMods.Scroll then return end
     DHMods.Header("SURVIVAL")
-    DHMods.GodApi = DHMods.AddToggle("God Mode (beta)", "Health lock, no death, touch and laser immunity (this device only)", DHMods.GodSet)
+    DHMods.GodApi = DHMods.AddToggle("God Mode", "Health lock, no death, touch and laser immunity (this device only)", DHMods.GodSet)
     DHMods.AddCycle("God: No death", "Blocks the Dead state and brings you back when you die", {"ON", "OFF"}, 1, function(v)
         DHGod.Cfg.nodeath = (v == "ON")
         DHGod.Refresh()
@@ -29060,7 +29019,6 @@ function BuildModsPart3()
         DHGod.Cfg.kill = (v == "ON")
         DHGod.Refresh()
     end)
-    DHMods.AddToggle("Fast Respawn (beta)", "Beta: tries to skip the respawn wait, works only on some maps", DHMods.FastRespawnSet)
     DHMods.Header("VISION")
     DHMods.AddToggle("Xray Vision", "See through walls and objects around you", DHMods.XrayToggle)
     DHMods.AddSlider("Xray Transparency", 0.1, 0.9, 0.6, 0.05, "%.2f", function(v) DHMods.XrayVal = v end)
@@ -40270,7 +40228,6 @@ featureItems = {
     "   • Search: type a mod name (like Fly) and only matches stay",
     "   • Float (neon pad), Infinite Jump, Double Jump, Speed Glitch, Wall Walk, Noclip",
     "   • God Mode: health lock, no death, touch & laser immunity, kill-part switch-off (works on your side only), with 4 options",
-    "   • Fast Respawn (beta)",
     "   • Xray Vision with slider & Potato Mode",
     "   • Time Stop, Freeze & Reverse (rewind)",
     "   • Aimbot (circle, smoothness, team/wall check, hold)",
