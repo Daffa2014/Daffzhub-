@@ -7585,7 +7585,7 @@ function DHP.Acts(sec)
     end
 end
 function DHP.Run()
-    local isGreen = function(b) local c = b.BackgroundColor3 return c.G > c.R + 40 and c.G > c.B end
+    local isGreen = function(b) local c = b.BackgroundColor3 return (c.G - c.R) * 255 > 40 and c.G > c.B end
     for _, sec in ipairs(PlayerScroll:GetChildren()) do
         if sec:IsA("Frame") and not sec:GetAttribute("DHPlayerDone") then
             sec:SetAttribute("DHPlayerDone", true)
@@ -10531,7 +10531,7 @@ local function enableFreecam()
     fcPanel = Instance.new("Frame", ScreenGui)
     fcPanel.Size = UDim2.new(0, 392, 0, 88)
     fcPanel.AnchorPoint = Vector2.new(1, 0)
-    fcPanel.Position = UDim2.new(1, -6, 0, -25)
+    fcPanel.Position = UDim2.new(1, -6, 0, 4)
     fcPanel.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
     fcPanel.BackgroundTransparency = 0.1
     fcPanel.BorderSizePixel = 0
@@ -14257,7 +14257,7 @@ function DHP.ActRow(sec, btn, label, y, w)
     return row
 end
 function DHP.Bring()
-    local isGreen = function(b) local c = b.BackgroundColor3 return c.G > c.R + 40 and c.G > c.B end
+    local isGreen = function(b) local c = b.BackgroundColor3 return (c.G - c.R) * 255 > 40 and c.G > c.B end
     HeaderFrame.Visible = false
     -- BRING PARTS
     local S = BringContainer
@@ -40462,7 +40462,7 @@ function DHSet.Overlay(b)
     b.ZIndex = math.max(b.ZIndex, 10)
     local function paint()
         local c = b.BackgroundColor3
-        sw.Paint(b.Text == "ON" or (c.G > c.R + 40 and c.G > c.B))
+        sw.Paint(b.Text == "ON" or ((c.G - c.R) * 255 > 40 and c.G > c.B))
     end
     b:GetPropertyChangedSignal("Text"):Connect(paint)
     b:GetPropertyChangedSignal("BackgroundColor3"):Connect(paint)
@@ -44639,7 +44639,7 @@ function DHMoved.StyleCard(sec, rows)
             if c:IsA("TextButton") and c.Text == txt then return c end
         end
     end
-    local isGreen = function(b) local c = b.BackgroundColor3 return c.G > c.R + 40 and c.G > c.B end
+    local isGreen = function(b) local c = b.BackgroundColor3 return (c.G - c.R) * 255 > 40 and c.G > c.B end
     -- every toggle gets its own full-width row; whatever sits lower moves down by the extra room
     local extra = 0
     for _, r in ipairs(rows) do
