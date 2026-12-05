@@ -1653,6 +1653,21 @@ function DHUI.Act(b, lineColor)
     st.Color = lineColor or Color3.fromRGB(78, 78, 78)
 end
 
+-- Ghost: the old button stays on top of a switch, invisible and still clickable. The lock puts the invisibility back
+-- if anything (theme, transparency slider) changes it, so the old green block can never show through.
+function DHUI.Ghost(b)
+    b.BackgroundTransparency = 1
+    b.TextTransparency = 1
+    b.AutoButtonColor = false
+    local st = b:FindFirstChildOfClass("UIStroke")
+    if st then st.Enabled = false end
+    b:GetPropertyChangedSignal("BackgroundTransparency"):Connect(function()
+        if b.BackgroundTransparency ~= 1 then b.BackgroundTransparency = 1 end
+    end)
+    b:GetPropertyChangedSignal("TextTransparency"):Connect(function()
+        if b.TextTransparency ~= 1 then b.TextTransparency = 1 end
+    end)
+end
 -- Flat: a normal rounded button (NOT a pill). Used by every tab that is not the "Tap" kind of action
 function DHUI.Flat(b, fill, lineColor)
     b.BackgroundColor3 = fill or Color3.fromRGB(48, 48, 48)
@@ -4252,6 +4267,8 @@ end
 DHSeat = {Until = 0, Text = "", State = nil, T0 = os.clock()}
 function DHSeat.Blocked(action)
     if action == "staff" or action == "stats" or action == "translate" or action == "feedback" then return false end
+    -- Owner / Admin: the server lets a valid staff key through without a seat, so never hold their requests back
+    if DHDet and DHDet.Key and DHDet.Key ~= "" then return false end
     return DHSeat.Until > os.clock()
 end
 function DHSeat.Note(r)
@@ -4267,6 +4284,7 @@ function DHSeat.Note(r)
 end
 function DHSeat.Set(st)
     if type(st) ~= "table" then return end
+    if DHDet and DHDet.MyRole then st.waiting = false st.mine = true end
     DHSeat.State = st
     if not st.waiting then DHSeat.Until = 0 end
     if DHSeat.OnChange then pcall(DHSeat.OnChange) end
@@ -7491,9 +7509,7 @@ function DHP.HSwitch(sec, btn, isOn)
     btn.Parent = sec
     btn.Size = UDim2.new(0, 64, 0, 38)
     btn.Position = UDim2.new(1, -66, 0, 1)
-    btn.BackgroundTransparency = 1
-    btn.TextTransparency = 1
-    btn.AutoButtonColor = false
+    DHUI.Ghost(btn)
     btn.ZIndex = 10
     local function paint() sw.Paint(isOn(btn)) end
     btn:GetPropertyChangedSignal("Text"):Connect(paint)
@@ -7522,9 +7538,7 @@ function DHP.RowSwitch(sec, btn, isOn, label)
     sw.Button.Active = false
     btn:SetAttribute("DHKeep", true)
     btn.Size = row.Size
-    btn.BackgroundTransparency = 1
-    btn.TextTransparency = 1
-    btn.AutoButtonColor = false
+    DHUI.Ghost(btn)
     btn.ZIndex = 10
     local function paint() sw.Paint(isOn(btn)) end
     btn:GetPropertyChangedSignal("BackgroundColor3"):Connect(paint)
@@ -10603,7 +10617,7 @@ local function enableFreecam()
     updateFcZoom(70)
 
     -- Speed slider (how fast the freecam flies)
-    local updateFcSpeed = fcMakeSlider(210, 172, 10, 400, Color3.fromRGB(88, 101, 242),
+    local updateFcSpeed = fcMakeSlider(210, 172, 10, 400, Color3.fromRGB(35, 160, 90),
         function(v) return "Speed: " .. v end,
         function(v)
             fcSpeed = v
@@ -10623,7 +10637,12 @@ local function enableFreecam()
         b.TextColor3 = Color3.new(1,1,1)
         b.ZIndex = 102
         b.Active = true
-        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+        b.BackgroundColor3 = Color3.fromRGB(48, 48, 48)
+        local sk = Instance.new("UIStroke", b)
+        sk.Thickness = 1
+        sk.Color = Color3.fromRGB(78, 78, 78)
+        sk.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
         return b
     end
     local fcRotLeft = fcButton("◄", 8, 36, Color3.fromRGB(35,35,35), 14)
@@ -40439,9 +40458,7 @@ function DHSet.Overlay(b)
     sw.Button:SetAttribute("NoPanic", true)
     sw.Button.Active = false
     b:SetAttribute("DHKeep", true)
-    b.BackgroundTransparency = 1
-    b.TextTransparency = 1
-    b.AutoButtonColor = false
+    DHUI.Ghost(b)
     b.ZIndex = math.max(b.ZIndex, 10)
     local function paint()
         local c = b.BackgroundColor3
@@ -44560,6 +44577,12 @@ function DHMoved.ToMods()
         DHMods.N = DHMods.N + 1
         fc.LayoutOrder = DHMods.N
         fc.Parent = sc
+        for _, o in ipairs(fc:GetChildren()) do
+            if o:IsA("TextLabel") and string.sub(o.Text, 1, 6) == "Speed:" then
+                o.Position = UDim2.new(0, 10, 0, 42)
+            end
+        end
+        fc.Size = UDim2.new(1, 0, 0, 68)
     end
     if xh then
         DHMods.N = DHMods.N + 1
