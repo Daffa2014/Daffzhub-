@@ -16,7 +16,7 @@ local ok, err = pcall(function()
 -- UPDATE GUARD: if a newer DaffzHub exists, this old copy loads it and stops.
 -- version.txt (public repo) holds two things: the newest version number and the link of the newest file.
 -- ================================================
-DHVersionNumber = "2.0"
+DHVersionNumber = "2.1"
 DHCredit = "DaffzHub by Daffz"
 DHMark1 = "daffz-21ec-967f"
 
@@ -2583,6 +2583,7 @@ InfoScroll.ClipsDescendants = true
 
 InfoLayout = Instance.new("UIListLayout", InfoScroll)
 InfoLayout.Padding = UDim.new(0, 8)
+InfoLayout.SortOrder = Enum.SortOrder.LayoutOrder   -- titles and their cards stay together in creation order
 InfoLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
     InfoScroll.CanvasSize = UDim2.new(0,0,0,InfoLayout.AbsoluteContentSize.Y + 20)
 end)
@@ -4224,6 +4225,8 @@ do
         table.insert(DHFail.Hosts, 2, DHCFHost)
         DHFail.Prims = 2   -- Vercel and Cloudflare share the players, each one is the backup of the other
     end
+    -- last backup: a "lite" server that only answers the basics (seat, send, pull, usage, staff, groups). Never picked first.
+    table.insert(DHFail.Hosts, "https://iridescent-kringle-f20c39.netlify.app/.netlify/functions/")
 end
 -- true when the reply means "this server cannot help" (no reply, gateway errors, or an error page that is not from our function)
 function DHFail.Bad(r)
@@ -4237,10 +4240,82 @@ function DHFail.Bad(r)
     if c >= 500 and string.sub(b, 1, 1) == "{" then return false end
     return true
 end
+-- DHStatus: the "emergency switch". status.txt in the public repo holds one word (NORMAL, LIMITED or OFF) and an optional note.
+--   NORMAL  = everything works.   LIMITED = server features (Message, Online, ChatBot, Control...) are paused, the rest of the hub works.
+--   OFF     = the hub switches itself off.   The server can also ask for LIMITED by itself when it is overloaded (auto-off).
+DHStatus = {File = "NORMAL", FileNote = "", Server = false, State = "NORMAL", Note = "", Since = 0, Every = 300,
+    Url = "https://raw.githubusercontent.com/Daffa2014/Daffzhub-/refs/heads/main/status.txt"}
+function DHStatus.Owner()
+    local ok, r = pcall(function() return DHDet and DHDet.MyRole end)
+    return ok and r == "owner"
+end
+function DHStatus.Allow(tbl)
+    if DHStatus.State == "NORMAL" or DHStatus.Owner() then return true end
+    -- only the staff check goes through, so Owner/Admin are still recognised and the hub notices when the server is back
+    return type(tbl.Body) == "string" and string.find(tbl.Body, '"action":"staff"', 1, true) ~= nil
+end
+function DHStatus.Recompute()
+    local old = DHStatus.State
+    local st, note = "NORMAL", ""
+    if DHStatus.File == "OFF" then
+        st, note = "OFF", DHStatus.FileNote
+    elseif DHStatus.File == "LIMITED" then
+        st, note = "LIMITED", DHStatus.FileNote
+    elseif DHStatus.Server then
+        st, note = "LIMITED", "The server is busy, so Message, Online and the other online features are paused for a moment. They come back by themselves."
+    end
+    if st == "LIMITED" and note == "" then note = "Message, Online and the other online features are paused for a while. The rest of DaffzHub works as usual." end
+    if st == "OFF" and note == "" then note = "DaffzHub is switched off for a while." end
+    DHStatus.State, DHStatus.Note = st, note
+    if st ~= old then DHStatus.Since = os.time() end
+    pcall(DHStatus.Paint)
+    if st == "OFF" and old ~= "OFF" and not DHStatus.Owner() then
+        pcall(function() if DHStaffShowOff then DHStaffShowOff({reason = note}) end end)
+    end
+end
+function DHStatus.SetServer(on)
+    on = on == true
+    if on ~= DHStatus.Server then
+        DHStatus.Server = on
+        DHStatus.Recompute()
+    end
+end
+function DHStatus.Fetch()
+    local reqFn = (syn and syn.request) or (http and http.request) or http_request or request
+    if not reqFn then return end
+    local ok, r = pcall(reqFn, {Url = DHStatus.Url .. "?t=" .. tostring(os.time()), Method = "GET"})
+    if not ok or type(r) ~= "table" then return end
+    local code = tonumber(r.StatusCode) or 0
+    local word, note = "NORMAL", ""
+    if code == 200 then
+        local line = string.match(tostring(r.Body or ""), "^[^\r\n]*") or ""
+        local w, rest = string.match(line, "^%s*(%a+)%s*(.-)%s*$")
+        w = w and string.upper(w) or "NORMAL"
+        if w == "LIMITED" or w == "OFF" then word, note = w, string.sub(rest or "", 1, 140) end
+    elseif code ~= 404 then
+        return -- GitHub hiccup: keep what we know
+    end
+    DHStatus.File, DHStatus.FileNote = word, note
+    DHStatus.Recompute()
+end
+function DHStatus.Start()
+    if DHStatus.Started then return end
+    DHStatus.Started = true
+    task.spawn(function()
+        while ScreenGui and ScreenGui.Parent do
+            pcall(DHStatus.Fetch)
+            task.wait(DHStatus.Every)
+        end
+    end)
+end
+
 -- same as pcall(req, tbl); only calls that go to a /api/<name> address get the backup
 function DHFail.Req(req, tbl)
     local name = type(tbl.Url) == "string" and string.match(tbl.Url, "/api/(%w+)$")
     if not name then return pcall(req, tbl) end
+    if not DHStatus.Allow(tbl) then
+        return true, {StatusCode = 503, Body = '{"error":"Server features are paused for a while. Everything else in DaffzHub keeps working.","serverOff":true}'}
+    end
     -- every player sticks to one of the main servers (picked at random once), the others are the backup
     if not DHFail.Pref then DHFail.Pref = math.random(1, DHFail.Prims) end
     local first = DHFail.Pref
@@ -4441,7 +4516,7 @@ function DHDet.Set(on)
     task.spawn(function()
         while DHDet.Tok == my and DHDet.On and ScreenGui and ScreenGui.Parent do
             pcall(DHDet.Ping)
-            task.wait(20)
+            task.wait(60)
         end
     end)
 end
@@ -4835,11 +4910,152 @@ function DHStats.Paint()
     end
 end
 
+-- DHInv: invites to a Private chat or a Group. The other person must accept. They arrive with the stats ping (about once a minute).
+DHInv = {Seen = {}, Queue = {}, Showing = false}
+function DHInv.Toast(text, color)
+    if DHAlertToast then pcall(DHAlertToast, text, color or Color3.fromRGB(100, 220, 140), 8) end
+end
+function DHInv.Send(kind, m, slot)
+    local code
+    if kind == "group" then
+        local g = DHGrp and DHGrp.G[slot or DHGrp.Cur or ""]
+        if not g then DHInv.Toast("You are not in a group yet.", Color3.fromRGB(255, 120, 120)) return end
+        code = g.code
+    end
+    task.spawn(function()
+        local d, e = DHTicket.Call("isend", {target = m.uid, tname = m.name, kind = kind, code = code})
+        if d then DHInv.Toast("Invite sent to " .. m.name .. ". They have 10 minutes to accept.")
+        else DHInv.Toast(tostring(e), Color3.fromRGB(255, 120, 120)) end
+    end)
+end
+function DHInv.Handle(inv)
+    for _, a in ipairs(inv.accepted or {}) do
+        if a.kind == "private" and type(a.uid) == "number" and DHMsg.SetPartner then
+            pcall(DHMsg.SetPartner, a.uid, tostring(a.name or a.uid))
+            DHInv.Toast(tostring(a.name) .. " accepted. Private chat is ready, turn Private ON in Message.")
+        else
+            DHInv.Toast(tostring(a.name) .. " accepted your group invite.")
+        end
+    end
+    for _, i in ipairs(inv.incoming or {}) do
+        if not DHInv.Seen[i.id] then
+            DHInv.Seen[i.id] = true
+            if DHMsg.Blocked and DHMsg.Blocked[i.uid] then
+                task.spawn(function() pcall(DHTicket.Call, "iresp", {id = i.id, accept = false}) end)
+            else
+                table.insert(DHInv.Queue, i)
+            end
+        end
+    end
+    DHInv.Next()
+end
+function DHInv.Next()
+    if DHInv.Showing or #DHInv.Queue == 0 then return end
+    DHInv.Showing = true
+    local i = table.remove(DHInv.Queue, 1)
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "DHInviteUI"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = (ScreenGui.DisplayOrder or 0) + 6
+    gui.Parent = ScreenGui.Parent
+    local card = Instance.new("Frame", gui)
+    card.AnchorPoint = Vector2.new(0.5, 0)
+    card.Position = UDim2.new(0.5, 0, 0, 60)
+    card.Size = UDim2.new(0, 280, 0, 0)
+    card.AutomaticSize = Enum.AutomaticSize.Y
+    card.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+    card.BorderSizePixel = 0
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
+    local st = Instance.new("UIStroke", card)
+    st.Color = Color3.fromRGB(100, 160, 255)
+    st.Thickness = 1.5
+    local pad = Instance.new("UIPadding", card)
+    pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 12), UDim.new(0, 12)
+    pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 12), UDim.new(0, 12)
+    local lay = Instance.new("UIListLayout", card)
+    lay.Padding = UDim.new(0, 8)
+    lay.SortOrder = Enum.SortOrder.LayoutOrder
+    local function label(text, size, color, bold, order, h)
+        local t = Instance.new("TextLabel", card)
+        t.LayoutOrder = order
+        t.Size = UDim2.new(1, 0, 0, h)
+        t.BackgroundTransparency = 1
+        t.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+        t.TextSize = size
+        t.TextColor3 = color
+        t.TextWrapped = true
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.TextYAlignment = Enum.TextYAlignment.Top
+        t.Text = text
+        return t
+    end
+    label("Invite from " .. tostring(i.name), 14, Color3.new(1, 1, 1), true, 1, 18)
+    label(i.kind == "group" and "wants you to join their Message group." or "wants a Private chat with you in Message.", 11, Color3.fromRGB(190, 190, 200), false, 2, 30)
+    local row = Instance.new("Frame", card)
+    row.LayoutOrder = 3
+    row.Size = UDim2.new(1, 0, 0, 32)
+    row.BackgroundTransparency = 1
+    local function btn(text, color, x, w)
+        local b = Instance.new("TextButton", row)
+        b.Size = UDim2.new(w, -4, 1, 0)
+        b.Position = UDim2.new(x, x > 0 and 4 or 0, 0, 0)
+        b.BackgroundColor3 = color
+        b.BorderSizePixel = 0
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 12
+        b.TextColor3 = Color3.new(1, 1, 1)
+        b.Text = text
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+        return b
+    end
+    local yes = btn("Accept", Color3.fromRGB(35, 160, 90), 0, 0.5)
+    local no = btn("Decline", Color3.fromRGB(150, 50, 50), 0.5, 0.5)
+    local done = false
+    local function close()
+        done = true
+        pcall(function() gui:Destroy() end)
+        DHInv.Showing = false
+        task.defer(DHInv.Next)
+    end
+    yes.MouseButton1Click:Connect(function()
+        if done then return end
+        close()
+        task.spawn(function()
+            local d, e = DHTicket.Call("iresp", {id = i.id, accept = true})
+            if not d then DHInv.Toast(tostring(e), Color3.fromRGB(255, 120, 120)) return end
+            if d.kind == "private" then
+                if DHMsg.SetPartner then pcall(DHMsg.SetPartner, d.uid, tostring(d.name or d.uid)) end
+                DHInv.Toast("Private chat with " .. tostring(d.name) .. " is ready. Turn Private ON in Message.")
+            else
+                DHGrp.Join(d.code or i.code, nil, function(ok, t, slot)
+                    DHInv.Toast(tostring(t), ok and Color3.fromRGB(100, 220, 140) or Color3.fromRGB(255, 120, 120))
+                    if ok then
+                        pcall(function() DHMsg.Select(slot) end)
+                        pcall(function() if DHGrp.Refresh then DHGrp.Refresh() end end)
+                        task.spawn(function() pcall(DHMsg.Pull) end)
+                    end
+                end)
+            end
+        end)
+    end)
+    no.MouseButton1Click:Connect(function()
+        if done then return end
+        close()
+        task.spawn(function() pcall(DHTicket.Call, "iresp", {id = i.id, accept = false}) end)
+    end)
+    task.delay(60, function() if not done then close() end end)
+end
+
 function DHStats.Ping()
-    local data = DHDet.Call({action = "stats", id = DHStats.GetId()})
+    -- the first ping of every run carries boot = true, so the server can count executions (how many times DaffzHub was run)
+    local data = DHDet.Call({action = "stats", id = DHStats.GetId(), boot = (not DHStats.Booted) or nil,
+        uid = game:GetService("Players").LocalPlayer.UserId, inv = (DHMsg and DHMsg.Agreed == true) or nil})
     if data and type(data.total) == "number" then
+        DHStats.Booted = true
         DHStats.Data = data
         DHStats.Paint()
+        if type(data.invites) == "table" and DHInv then pcall(DHInv.Handle, data.invites) end
     end
 end
 
@@ -4897,6 +5113,59 @@ function DHStats.Card(title, rows, noteText)
         note.TextXAlignment = Enum.TextXAlignment.Left
         note.TextYAlignment = Enum.TextYAlignment.Top
     end
+end
+do
+    CreateSectionLabel("DAFFZHUB STATUS")
+    local box = Instance.new("Frame", InfoScroll)
+    box.Size = UDim2.new(1, 0, 0, 0)
+    box.AutomaticSize = Enum.AutomaticSize.Y
+    box.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 10)
+    local pad = Instance.new("UIPadding", box)
+    pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 8), UDim.new(0, 8)
+    pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 10), UDim.new(0, 10)
+    local lay = Instance.new("UIListLayout", box)
+    lay.SortOrder = Enum.SortOrder.LayoutOrder
+    lay.Padding = UDim.new(0, 4)
+    local head = Instance.new("Frame", box)
+    head.LayoutOrder = 1
+    head.Size = UDim2.new(1, 0, 0, 20)
+    head.BackgroundTransparency = 1
+    local dot = Instance.new("Frame", head)
+    dot.Size = UDim2.new(0, 10, 0, 10)
+    dot.Position = UDim2.new(0, 0, 0.5, -5)
+    dot.BorderSizePixel = 0
+    Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+    local title = Instance.new("TextLabel", head)
+    title.Size = UDim2.new(1, -18, 1, 0)
+    title.Position = UDim2.new(0, 18, 0, 0)
+    title.BackgroundTransparency = 1
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 14
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    local note = Instance.new("TextLabel", box)
+    note.LayoutOrder = 2
+    note.Size = UDim2.new(1, 0, 0, 14)
+    note.AutomaticSize = Enum.AutomaticSize.Y
+    note.BackgroundTransparency = 1
+    note.Font = Enum.Font.Gotham
+    note.TextSize = 10
+    note.TextColor3 = Color3.fromRGB(150, 150, 150)
+    note.TextWrapped = true
+    note.TextXAlignment = Enum.TextXAlignment.Left
+    note.TextYAlignment = Enum.TextYAlignment.Top
+    DHStatus.Paint = function()
+        local st = DHStatus.State
+        if st == "OFF" then
+            dot.BackgroundColor3, title.TextColor3, title.Text = Color3.fromRGB(200, 60, 60), Color3.fromRGB(230, 90, 90), "Emergency"
+        elseif st == "LIMITED" then
+            dot.BackgroundColor3, title.TextColor3, title.Text = Color3.fromRGB(230, 170, 40), Color3.fromRGB(240, 190, 70), "Limited"
+        else
+            dot.BackgroundColor3, title.TextColor3, title.Text = Color3.fromRGB(35, 160, 90), Color3.fromRGB(70, 200, 120), "Normal"
+        end
+        note.Text = st == "NORMAL" and "Everything works as usual." or DHStatus.Note
+    end
+    DHStatus.Paint()
 end
 DHStats.Card("ONLINE IN DAFFZHUB", {
     {"online", "People using DaffzHub right now", Color3.fromRGB(100, 230, 130), 30},
@@ -6313,7 +6582,7 @@ end
 
 function DHFx.Mark(name)
     for n, b in pairs(DHFx.Chips) do
-        b.BackgroundColor3 = (n == name) and Color3.fromRGB(40, 140, 200) or Color3.fromRGB(55, 55, 55)
+        b.BackgroundColor3 = (n == name) and Color3.fromRGB(35, 160, 90) or Color3.fromRGB(48, 48, 48)
     end
 end
 
@@ -6328,8 +6597,8 @@ end
 
 function DHFx.Slider(sec, y, name, lo, hi, step, key, fmt)
     local S
-    S = DHUI.Slider({parent = sec, pos = UDim2.new(0, 10, 0, y), size = UDim2.new(1, -20, 0, 40), min = lo, max = hi, step = step,
-        color = Color3.fromRGB(40, 140, 200), value = DHFx.S[key] or lo,
+    S = DHUI.Slider({parent = sec, pos = UDim2.new(0, 10, 0, y), size = UDim2.new(1, -20, 0, 46), card = true, min = lo, max = hi, step = step,
+        color = Color3.fromRGB(35, 160, 90), value = DHFx.S[key] or lo,
         fmt = function(v) return name .. ": " .. string.format(fmt, v) end,
         onChange = function(v)
             DHFx.S[key] = tonumber(string.format("%.3f", v))
@@ -6341,7 +6610,7 @@ end
 
 function DHFx.Build()
     local sec = Instance.new("Frame", MusicScroll)
-    sec.Size = UDim2.new(1, 0, 0, 516)
+    sec.Size = UDim2.new(1, 0, 0, 576)
     sec.Position = UDim2.new(0, 0, 0, 416)
     sec.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
     Instance.new("UICorner", sec).CornerRadius = UDim.new(0, 8)
@@ -6374,20 +6643,21 @@ function DHFx.Build()
         b.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
         DHFx.Chips[p[1]] = b
+        pcall(DHUI.Act, b)   -- Modern UI: Tap pill (selected one turns green in DHFx.Mark)
         b.MouseButton1Click:Connect(function() DHFx.Use(p[1], p[2]) end)
     end
     DHFx.Mark("Normal")
 
     DHFx.Slider(sec, 230, "Bass", -40, 40, 1, "Bass", "%.0f dB")
-    DHFx.Slider(sec, 270, "Treble", -60, 40, 1, "Treble", "%.0f dB")
-    DHFx.Slider(sec, 310, "Speed", 0.25, 4, 0.05, "Speed", "%.2fx")
-    DHFx.Slider(sec, 350, "Pitch", 0.25, 4, 0.05, "Pitch", "%.2fx")
-    DHFx.Slider(sec, 390, "Reverb", 0, 20, 1, "Reverb", "%.0f")
-    DHFx.Slider(sec, 430, "Echo", 0, 20, 1, "Echo", "%.0f")
+    DHFx.Slider(sec, 280, "Treble", -60, 40, 1, "Treble", "%.0f dB")
+    DHFx.Slider(sec, 330, "Speed", 0.25, 4, 0.05, "Speed", "%.2fx")
+    DHFx.Slider(sec, 380, "Pitch", 0.25, 4, 0.05, "Pitch", "%.2fx")
+    DHFx.Slider(sec, 430, "Reverb", 0, 20, 1, "Reverb", "%.0f")
+    DHFx.Slider(sec, 480, "Echo", 0, 20, 1, "Echo", "%.0f")
 
     local spin = Instance.new("TextButton", sec)
-    spin.Position = UDim2.new(0, 10, 0, 474)
-    spin.Size = UDim2.new(0.5, -15, 0, 30)
+    spin.Position = UDim2.new(0, 10, 0, 532)
+    spin.Size = UDim2.new(1, -20, 0, 30)
     spin.Font = Enum.Font.GothamBold
     spin.TextSize = 12
     spin.TextColor3 = Color3.new(1, 1, 1)
@@ -6404,17 +6674,23 @@ function DHFx.Build()
         DHFx.Mark(nil)
         DHFx.Apply()
     end)
+    -- Modern UI: 8D Spin is a switch row
+    pcall(function()
+        DHP.RowSwitch(sec, spin, function(bt) return DHFx.S.Spin == true end, "8D Spin")
+        spin:GetPropertyChangedSignal("Text"):Connect(function() end)
+    end)
 
     local reset = Instance.new("TextButton", sec)
-    reset.Position = UDim2.new(0.5, 5, 0, 474)
-    reset.Size = UDim2.new(0.5, -15, 0, 30)
-    reset.Text = "Reset effects"
+    reset.Position = UDim2.new(1, -112, 0, 5)
+    reset.Size = UDim2.new(0, 102, 0, 24)
+    reset.Text = "Reset"
     reset.Font = Enum.Font.GothamBold
     reset.TextSize = 12
     reset.TextColor3 = Color3.new(1, 1, 1)
     reset.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
     Instance.new("UICorner", reset).CornerRadius = UDim.new(0, 6)
     reset.MouseButton1Click:Connect(function() DHFx.Use("Normal", {}) end)
+    pcall(DHUI.Act, reset)
 
     -- one shared drag for all sliders
     UIS.InputChanged:Connect(function(input)
@@ -6753,7 +7029,7 @@ end
 function DHMS.Build()
     local sec = Instance.new("Frame", MusicScroll)
     sec.Size = UDim2.new(1, 0, 0, 280)
-    sec.Position = UDim2.new(0, 0, 0, 942)
+    sec.Position = UDim2.new(0, 0, 0, 1002)
     sec.BackgroundColor3 = Color3.fromRGB(25,25,25)
     Instance.new("UICorner", sec).CornerRadius = UDim.new(0, 8)
 
@@ -6838,7 +7114,7 @@ updateMusicList("")
 -- ================================================
 YouTubeContainer = Instance.new("Frame", MusicScroll)
 YouTubeContainer.Size = UDim2.new(1, 0, 0, 120)
-YouTubeContainer.Position = UDim2.new(0, 0, 0, 1542)  -- Sesuaikan dengan posisi setelah Volume
+YouTubeContainer.Position = UDim2.new(0, 0, 0, 1602)  -- Sesuaikan dengan posisi setelah Volume
 YouTubeContainer.BackgroundColor3 = Color3.fromRGB(25,25,25)
 YouTubeContainer.ClipsDescendants = true
 Instance.new("UICorner", YouTubeContainer).CornerRadius = UDim.new(0, 8)
@@ -7631,11 +7907,18 @@ function DHP.Run()
             elseif u == "PROTECTION SYSTEM" or u == "PROTECTION" then
                 DHP.Fix(sec)
                 for _, c in ipairs(sec:GetChildren()) do
-                    if c:IsA("TextButton") and (c.Text == "Anti Fling" or c.Text == "Anti Slap" or c.Text == "Anti Sit" or c.Text == "Anti Void" or c.Text == "Anti AFK") then
+                    if c:IsA("TextButton") and (c.Text == "Anti Fling" or c.Text == "Anti Slap" or c.Text == "Anti Sit" or c.Text == "Anti Void" or c.Text == "Anti AFK" or c.Text == "Anti Ragdoll" or c.Text == "Anti Kick") then
                         DHP.RowSwitch(sec, c, isGreen)
                     end
                 end
                 DHP.Acts(sec)
+                -- Enable All / Disable All: keep both inside the card (the right one stuck out)
+                pcall(function()
+                    EnableAllBtn.Size = UDim2.new(0.5, -15, 0, 30)
+                    EnableAllBtn.Position = UDim2.new(0, 10, 0, EnableAllBtn.Position.Y.Offset)
+                    DisableAllBtn.Size = UDim2.new(0.5, -15, 0, 30)
+                    DisableAllBtn.Position = UDim2.new(0.5, 5, 0, DisableAllBtn.Position.Y.Offset)
+                end)
                 DHUI.Dividers(sec)
             elseif u == "FREECAM" then
                 local b = DHP.Find(sec, function(x) return x.Text == "Freecam" end)
@@ -9882,7 +10165,7 @@ end
 pcall(function()
     local UIS = game:GetService("UserInputService")
     DHFlick.Load()
-    local Sec = CreatePlayerSection("FLICK", 238)
+    local Sec = CreatePlayerSection("FLICK", 268)
     Sec.Name = "ZFlickSection"
     Sec.LayoutOrder = 999
 
@@ -9896,12 +10179,9 @@ pcall(function()
         Instance.new("UICorner", t).CornerRadius = UDim.new(0, 8)
         return t
     end
-    local mainBtn = toggleBtn(34, 34)
-    local dragBtn = toggleBtn(74, 30)
-    dragBtn.Size = UDim2.new(0.5, -15, 0, 30)
-    local camBtn = toggleBtn(74, 30)
-    camBtn.Size = UDim2.new(0.5, -15, 0, 30)
-    camBtn.Position = UDim2.new(0.5, 5, 0, 74)
+    local mainBtn = toggleBtn(34, 30)
+    local dragBtn = toggleBtn(68, 30)
+    local camBtn = toggleBtn(102, 30)
 
     local function setOn(v)
         DHFlick.On = v
@@ -9965,12 +10245,12 @@ pcall(function()
         return set
     end
 
-    local setAngle = slider(112, 15, 180, Color3.fromRGB(35, 160, 90), 0,
+    local setAngle = slider(144, 15, 180, Color3.fromRGB(35, 160, 90), 0,
         function(v) return "Turn angle: " .. v .. " degrees" end,
         function(v) DHFlick.Angle = v end)
     setAngle(DHFlick.Angle)
 
-    local setSpeed = slider(152, 100, 8000, Color3.fromRGB(88, 101, 242), 100,
+    local setSpeed = slider(184, 100, 8000, Color3.fromRGB(88, 101, 242), 100,
         function(v) return "Turn speed: " .. v .. " deg/s" end,
         function(v) DHFlick.Speed = v end, true)
     setSpeed(DHFlick.Speed)
@@ -9978,7 +10258,7 @@ pcall(function()
     local resetSpeed = Instance.new("TextButton", Sec)
     resetSpeed.Size = UDim2.new(0, 90, 0, 28)
     resetSpeed.AnchorPoint = Vector2.new(1, 0)
-    resetSpeed.Position = UDim2.new(1, -10, 0, 160)
+    resetSpeed.Position = UDim2.new(1, -10, 0, 192)
     resetSpeed.BackgroundColor3 = Color3.fromRGB(60, 60, 200)
     resetSpeed.Text = "Reset Speed"
     resetSpeed.Font = Enum.Font.GothamBold
@@ -9992,7 +10272,7 @@ pcall(function()
 
     local note = Instance.new("TextLabel", Sec)
     note.Size = UDim2.new(1, -20, 0, 34)
-    note.Position = UDim2.new(0, 10, 0, 196)
+    note.Position = UDim2.new(0, 10, 0, 228)
     note.BackgroundTransparency = 1
     note.Text = "Tap the FLICK button: your body turns right and back. The camera does not move. Float is in the Mods tab."
     note.Font = Enum.Font.Gotham
@@ -10039,6 +10319,23 @@ function DHShift.Save()
     end)
 end
 
+-- Same behaviour as the sample Shiftlock: the body always faces where the camera looks, the camera sits over the shoulder
+-- (camera CFrame moved by Offset / 10 to the right and 0.5 up), the mouse is locked to the centre and a crosshair shows in the middle.
+function DHShift.EnsureCross()
+    if DHShift.Cross and DHShift.Cross.Parent then return DHShift.Cross end
+    local c = Instance.new("ImageLabel", ScreenGui)
+    c.Name = "DHShiftCrosshair"
+    c.Size = UDim2.new(0, 32, 0, 32)
+    c.AnchorPoint = Vector2.new(0.5, 0.5)
+    c.Position = UDim2.new(0.5, 0, 0.5, 0)
+    c.BackgroundTransparency = 1
+    c.Image = "rbxasset://textures/MouseLockedCursor.png"
+    c.ZIndex = 90
+    c.Visible = false
+    DHShift.Cross = c
+    return c
+end
+
 function DHShift.SetLocked(on)
     local RS = game:GetService("RunService")
     local UIS = game:GetService("UserInputService")
@@ -10047,6 +10344,7 @@ function DHShift.SetLocked(on)
     if not (DHFloat and DHFloat.State("Lock", on)) then
         if DHShift.Btn then DHShift.Btn.BackgroundColor3 = on and Color3.fromRGB(35, 160, 90) or Color3.fromRGB(60, 60, 75) end
     end
+    pcall(function() DHShift.EnsureCross().Visible = on and true or false end)
     if on then
         -- after the camera script, before Flick (so Flick can still turn you while Shiftlock is on)
         RS:BindToRenderStep("DHShiftLock", Enum.RenderPriority.Camera.Value + 1, function()
@@ -10056,17 +10354,18 @@ function DHShift.SetLocked(on)
             local root = char and char:FindFirstChild("HumanoidRootPart")
             if not (cam and hum and root) or hum.Health <= 0 then return end
             if cam.CameraType == Enum.CameraType.Scriptable then return end   -- Freecam is on
-            local want = Vector3.new(DHShift.Offset / 10, 0, 0)
-            if hum.CameraOffset ~= want then hum.CameraOffset = want end
-            if hum.AutoRotate then hum.AutoRotate = false end
             if UIS.MouseEnabled then UIS.MouseBehavior = Enum.MouseBehavior.LockCenter end
-            if not hum.Sit then
+            if hum.AutoRotate then hum.AutoRotate = false end
+            -- while a Flick is running, Flick turns the body (Shiftlock must not pull it back in the same frame)
+            if not (DHFlick and DHFlick.Busy) and not hum.Sit then
                 local look = cam.CFrame.LookVector
                 local flat = Vector3.new(look.X, 0, look.Z)
                 if flat.Magnitude > 0.01 then
-                    root.CFrame = CFrame.new(root.Position, root.Position + flat)
+                    root.CFrame = CFrame.lookAt(root.Position, root.Position + flat)
                 end
             end
+            -- shoulder camera
+            cam.CFrame = cam.CFrame * CFrame.new(DHShift.Offset / 10, 0.5, 0)
         end)
     else
         pcall(function()
@@ -10080,6 +10379,12 @@ function DHShift.SetLocked(on)
         end)
     end
 end
+-- Shiftlock turns off when you respawn (like the sample)
+pcall(function()
+    game:GetService("Players").LocalPlayer.CharacterAdded:Connect(function()
+        if DHShift.Locked then DHShift.SetLocked(false) end
+    end)
+end)
 
 function DHShift.EnsureButton()
     if DHShift.Btn and DHShift.Btn.Parent then return end
@@ -10164,8 +10469,8 @@ pcall(function()
         Instance.new("UICorner", t).CornerRadius = UDim.new(0, 8)
         return t
     end
-    local mainBtn = toggleBtn(34, 34)
-    local dragBtn = toggleBtn(74, 30)
+    local mainBtn = toggleBtn(34, 30)
+    local dragBtn = toggleBtn(68, 30)
 
     local function setOn(v)
         DHShift.On = v
@@ -18529,6 +18834,41 @@ function EBuildSavedCard(emoteData)
         thumb.Image = "rbxthumb://type=Asset&id=" .. tostring(emoteData.AssetId or emoteData.Id) .. "&w=150&h=150"
     end)
     Instance.new("UICorner", thumb).CornerRadius = UDim.new(0, 4)
+    -- a thumbnail that did not load (slow network, other id): try other ids and sizes a few times, then show a small note
+    task.spawn(function()
+        local ids, tries = {}, {}
+        for _, v in ipairs({emoteData.AssetId, emoteData.Id}) do
+            local sv = tostring(v or "")
+            if sv ~= "" and sv ~= "nil" and not tries[sv] then tries[sv] = true ids[#ids + 1] = sv end
+        end
+        local n = 0
+        for round = 1, 3 do
+            task.wait(2.5)
+            if not thumb.Parent then return end
+            local okLoaded = false
+            pcall(function() okLoaded = thumb.IsLoaded end)
+            if okLoaded then return end
+            for _, id in ipairs(ids) do
+                n = n + 1
+                local size = (n % 2 == 0) and "420" or "150"
+                pcall(function() thumb.Image = "rbxthumb://type=Asset&id=" .. id .. "&w=" .. size .. "&h=" .. size .. "&_=" .. n end)
+                task.wait(1.5)
+                if not thumb.Parent then return end
+                pcall(function() okLoaded = thumb.IsLoaded end)
+                if okLoaded then return end
+            end
+        end
+        if thumb.Parent then
+            local note = Instance.new("TextLabel", card)
+            note.Size = thumb.Size
+            note.Position = thumb.Position
+            note.BackgroundTransparency = 1
+            note.Text = "No preview"
+            note.Font = Enum.Font.Gotham
+            note.TextSize = 10
+            note.TextColor3 = Color3.fromRGB(130, 130, 130)
+        end
+    end)
 
     local favBtn = Instance.new("TextButton", card)
     favBtn.Size = UDim2.new(0, 22, 0, 22)
@@ -19890,7 +20230,8 @@ local function SBBuildCard(scriptData, isPinned)
     GameLbl.Size = UDim2.new(1, -150, 0, 14)
     GameLbl.Position = UDim2.new(0, 8, 0, 26)
     GameLbl.BackgroundTransparency = 1
-    GameLbl.Text = "🎮 " .. (scriptData.game or "Universal")
+    GameLbl.Text = "🎮 " .. (scriptData.game or "Universal") .. "  ·  👁 " .. tostring(scriptData.views or 0) .. " users"
+    GameLbl.TextTruncate = Enum.TextTruncate.AtEnd
     GameLbl.Font = Enum.Font.Gotham
     GameLbl.TextSize = 10
     GameLbl.TextColor3 = Color3.fromRGB(130,130,130)
@@ -25555,7 +25896,7 @@ function DHBot.Ask(text, useHistory)
         if code == 429 then
             local lm = okj and type(data) == "table" and type(data.error) == "table" and data.error.message
             if type(lm) == "string" and string.find(lm, "(limit", 1, true) then return nil, string.sub(lm, 1, 200) end
-            return nil, "Rate limit reached. Wait a minute and try again."
+            return nil, "Rate limit: too many requests in a short time (the AI service is busy, or you reached the ChatBot limit). This is not a bug. Wait about a minute, then try again."
         end
         local msg = okj and type(data) == "table" and type(data.error) == "table" and data.error.message
         return nil, "Gemini error " .. tostring(code) .. ": " .. string.sub(tostring(msg or "unknown"), 1, 150)
@@ -25830,6 +26171,14 @@ function DHBot.Build()
         bar.LayoutOrder = 2
         local copy = Btn(bar, "Copy", 52, 20, 0, 0)
         local game2 = Btn(bar, "To game chat", 92, 20, 58, 0)
+        -- both buttons get exactly the same look (the old Copy used to differ from the new one)
+        for _, bb in ipairs({copy, game2}) do
+            pcall(function()
+                DHUI.Flat(bb, Color3.fromRGB(44, 44, 44))
+                bb.TextSize = 11
+                bb:SetAttribute("DHKeep", true)
+            end)
+        end
         copy.MouseButton1Click:Connect(function()
             pcall(function()
                 if setclipboard then
@@ -26139,7 +26488,7 @@ DHMsg = {
     Path = "Daffzhub_file/Message.json",
     Proxy = "https://daffzhub-api.vercel.app/api/msg",
     ConsentV = 2, -- raise this number when the data that is sent changes: everyone is asked again
-    Agreed = false, Mute = {}, On = {}, Partner = nil,
+    Agreed = false, Mute = {}, Blocked = {}, On = {}, Partner = nil,
     Cur = "server", Busy = false, Sending = false, Looping = false, LastSend = 0,
     Seen = {}, Last = {}, Loaded = {}, Unread = {}, Rows = {}, RoomOf = {}, Scrolls = {}, Empties = {}, TabBtns = {},
     Modes = {
@@ -26163,6 +26512,11 @@ function DHMsg.Load()
                 if type(n) == "string" then DHMsg.Mute[n] = true end
             end
         end
+        if type(d.blocked) == "table" then
+            for _, u in ipairs(d.blocked) do
+                if type(u) == "number" then DHMsg.Blocked[u] = true end
+            end
+        end
         if type(d.on) == "table" then
             for k in pairs(DHMsg.M) do DHMsg.On[k] = d.on[k] == true end
         end
@@ -26172,14 +26526,24 @@ function DHMsg.Load()
     end)
 end
 
+-- set the Private partner (used by the Set button, and when an invite is accepted)
+function DHMsg.SetPartner(uid, name)
+    DHMsg.Partner = {uid = uid, name = name}
+    DHMsg.Save()
+    DHMsg.RoomOf.private = nil
+    if DHMsg.OnPartner then pcall(DHMsg.OnPartner) end
+end
+
 function DHMsg.Save()
     pcall(function()
         if not (writefile and makefolder and isfolder) then return end
         if not isfolder("Daffzhub_file") then makefolder("Daffzhub_file") end
         local list = {}
         for n in pairs(DHMsg.Mute) do list[#list + 1] = n end
+        local blk = {}
+        for u in pairs(DHMsg.Blocked) do blk[#blk + 1] = u end
         writefile(DHMsg.Path, game:GetService("HttpService"):JSONEncode({
-            consent = DHMsg.Agreed and DHMsg.ConsentV or 0, mute = list, on = DHMsg.On, partner = DHMsg.Partner,
+            consent = DHMsg.Agreed and DHMsg.ConsentV or 0, mute = list, on = DHMsg.On, partner = DHMsg.Partner, blocked = blk,
         }))
     end)
 end
@@ -26634,6 +26998,284 @@ function DHMsg.Build()
     end)
 
     -- ---------- one chat bubble: profile photo, arrow, name, text (plain text only, never rich text) ----------
+    DHMsg.OnPartner = function()
+        if DHMsg.ClearMode then DHMsg.ClearMode("private") end
+        PaintPartner()
+        if DHMsg.ResetEmpty then DHMsg.ResetEmpty("private") end
+        if DHMsg.On.private then pcall(DHMsg.Pull) end
+    end
+
+    -- Mute (same as the old Mute button): hides every message of that name
+    DHMsg.DoMute = function(name)
+        DHMsg.Mute[name] = true
+        DHMsg.Save()
+        for _, list in pairs(DHMsg.Rows) do
+            for i = #list, 1, -1 do
+                if list[i].name == name then
+                    pcall(function() list[i].row:Destroy() end)
+                    table.remove(list, i)
+                end
+            end
+        end
+        DHMsg.SetStatus("Muted " .. name, Color3.fromRGB(100, 220, 140))
+    end
+
+    -- the pop-up of the three-dot button at the end of a chat bubble
+    DHMsg.Menu = function(m, mine)
+        if DHMsg.MenuFrame and DHMsg.MenuFrame.Parent then DHMsg.MenuFrame:Destroy() end
+        local dim = Instance.new("TextButton", Content)
+        DHMsg.MenuFrame = dim
+        dim.Size = UDim2.new(1, 0, 1, 0)
+        dim.BackgroundColor3 = Color3.new(0, 0, 0)
+        dim.BackgroundTransparency = 0.45
+        dim.BorderSizePixel = 0
+        dim.Text = ""
+        dim.AutoButtonColor = false
+        dim.ZIndex = 60
+        local card = Instance.new("Frame", dim)
+        card.AnchorPoint = Vector2.new(0.5, 0.5)
+        card.Position = UDim2.new(0.5, 0, 0.5, 0)
+        card.Size = UDim2.new(0, 250, 0, 0)
+        card.AutomaticSize = Enum.AutomaticSize.Y
+        card.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+        card.BorderSizePixel = 0
+        card.ZIndex = 61
+        Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
+        local cs = Instance.new("UIStroke", card)
+        cs.Color = Color3.fromRGB(60, 60, 75)
+        cs.Thickness = 1
+        local cp = Instance.new("UIPadding", card)
+        cp.PaddingTop, cp.PaddingBottom = UDim.new(0, 10), UDim.new(0, 10)
+        cp.PaddingLeft, cp.PaddingRight = UDim.new(0, 10), UDim.new(0, 10)
+        local cl = Instance.new("UIListLayout", card)
+        cl.Padding = UDim.new(0, 6)
+        cl.SortOrder = Enum.SortOrder.LayoutOrder
+        local function close() pcall(function() dim:Destroy() end) end
+        dim.MouseButton1Click:Connect(close)
+
+        local t = Instance.new("TextLabel", card)
+        t.LayoutOrder = 1
+        t.Size = UDim2.new(1, 0, 0, 16)
+        t.BackgroundTransparency = 1
+        t.Font = Enum.Font.GothamBold
+        t.TextSize = 13
+        t.TextColor3 = Color3.new(1, 1, 1)
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.TextTruncate = Enum.TextTruncate.AtEnd
+        t.Text = m.name
+        t.ZIndex = 62
+        local pv = Instance.new("TextLabel", card)
+        pv.LayoutOrder = 2
+        pv.Size = UDim2.new(1, 0, 0, 26)
+        pv.BackgroundTransparency = 1
+        pv.Font = Enum.Font.Gotham
+        pv.TextSize = 10
+        pv.TextColor3 = Color3.fromRGB(150, 150, 160)
+        pv.TextXAlignment = Enum.TextXAlignment.Left
+        pv.TextYAlignment = Enum.TextYAlignment.Top
+        pv.TextWrapped = true
+        pv.TextTruncate = Enum.TextTruncate.AtEnd
+        pv.Text = tostring(m.body or "")
+        pv.ZIndex = 62
+
+        -- the buttons sit in two columns so the pop-up stays short
+        local grid = Instance.new("Frame", card)
+        grid.LayoutOrder = 3
+        grid.Size = UDim2.new(1, 0, 0, 0)
+        grid.AutomaticSize = Enum.AutomaticSize.Y
+        grid.BackgroundTransparency = 1
+        grid.ZIndex = 62
+        local gl = Instance.new("UIGridLayout", grid)
+        gl.CellSize = UDim2.new(0.5, -3, 0, 30)
+        gl.CellPadding = UDim2.new(0, 6, 0, 6)
+        gl.SortOrder = Enum.SortOrder.LayoutOrder
+        local order = 1
+        local function item(text, color, fn)
+            local b = Instance.new("TextButton", grid)
+            b.LayoutOrder = order
+            order = order + 1
+            b.BackgroundColor3 = Color3.fromRGB(36, 36, 46)
+            b.BorderSizePixel = 0
+            b.Font = Enum.Font.GothamBold
+            b.TextSize = 12
+            b.TextColor3 = color or Color3.new(1, 1, 1)
+            b.TextXAlignment = Enum.TextXAlignment.Center
+            b.Text = text
+            b.AutoButtonColor = true
+            b.ZIndex = 62
+            Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+            b.MouseButton1Click:Connect(function() close() pcall(fn) end)
+        end
+        item("Copy", nil, function()
+            if setclipboard then pcall(setclipboard, tostring(m.body or "")) end
+            DHMsg.SetStatus("Copied", Color3.fromRGB(100, 220, 140))
+        end)
+        item("Reply", nil, function()
+            local cur = Input.Text or ""
+            Input.Text = "@" .. m.name .. " " .. cur
+            pcall(function() Input:CaptureFocus() end)
+        end)
+        if not mine and m.role ~= "bot" then
+            item("Mute", Color3.fromRGB(255, 190, 80), function() DHMsg.DoMute(m.name) end)
+            if type(m.uid) == "number" and m.uid > 0 then
+                item("Invite Private", nil, function() DHInv.Send("private", m) end)
+                if DHGrp and DHGrp.Count() > 0 then
+                    item("Invite Group", nil, function() DHMsg.GroupPick(m, mine) end)
+                end
+                item("Block", Color3.fromRGB(255, 150, 80), function()
+                    DHMsg.Blocked[m.uid] = true
+                    DHMsg.DoMute(m.name)
+                    DHMsg.SetStatus("Blocked " .. m.name .. ". Their messages and invites are hidden. Unmute brings them back.", Color3.fromRGB(100, 220, 140))
+                end)
+                item("Report", Color3.fromRGB(255, 110, 110), function() DHMsg.ReportMenu(m, mine) end)
+            end
+        end
+        item("Close", Color3.fromRGB(150, 150, 160), function() end)
+    end
+
+    -- Invite Group: a second page that lists your groups (tap one to invite, Back returns to the menu)
+    DHMsg.GroupPick = function(m, mine)
+        if DHMsg.MenuFrame and DHMsg.MenuFrame.Parent then DHMsg.MenuFrame:Destroy() end
+        local dim = Instance.new("TextButton", Content)
+        DHMsg.MenuFrame = dim
+        dim.Size = UDim2.new(1, 0, 1, 0)
+        dim.BackgroundColor3 = Color3.new(0, 0, 0)
+        dim.BackgroundTransparency = 0.45
+        dim.BorderSizePixel = 0
+        dim.Text = ""
+        dim.AutoButtonColor = false
+        dim.ZIndex = 60
+        local card = Instance.new("Frame", dim)
+        card.AnchorPoint = Vector2.new(0.5, 0.5)
+        card.Position = UDim2.new(0.5, 0, 0.5, 0)
+        card.Size = UDim2.new(0, 250, 0, 0)
+        card.AutomaticSize = Enum.AutomaticSize.Y
+        card.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+        card.BorderSizePixel = 0
+        card.ZIndex = 61
+        Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
+        local cp = Instance.new("UIPadding", card)
+        cp.PaddingTop, cp.PaddingBottom = UDim.new(0, 10), UDim.new(0, 10)
+        cp.PaddingLeft, cp.PaddingRight = UDim.new(0, 10), UDim.new(0, 10)
+        local cl = Instance.new("UIListLayout", card)
+        cl.Padding = UDim.new(0, 6)
+        cl.SortOrder = Enum.SortOrder.LayoutOrder
+        local function close() pcall(function() dim:Destroy() end) end
+        dim.MouseButton1Click:Connect(close)
+        local t = Instance.new("TextLabel", card)
+        t.LayoutOrder = 1
+        t.Size = UDim2.new(1, 0, 0, 30)
+        t.BackgroundTransparency = 1
+        t.Font = Enum.Font.GothamBold
+        t.TextSize = 12
+        t.TextColor3 = Color3.new(1, 1, 1)
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.TextYAlignment = Enum.TextYAlignment.Top
+        t.TextWrapped = true
+        t.Text = "Invite " .. m.name .. " to which group?"
+        t.ZIndex = 62
+        local order = 2
+        local function row(text, color, fn)
+            local b = Instance.new("TextButton", card)
+            b.LayoutOrder = order
+            order = order + 1
+            b.Size = UDim2.new(1, 0, 0, 32)
+            b.BackgroundColor3 = Color3.fromRGB(36, 36, 46)
+            b.BorderSizePixel = 0
+            b.Font = Enum.Font.GothamBold
+            b.TextSize = 12
+            b.TextColor3 = color or Color3.new(1, 1, 1)
+            b.TextTruncate = Enum.TextTruncate.AtEnd
+            b.Text = text
+            b.ZIndex = 62
+            Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+            b.MouseButton1Click:Connect(function() pcall(fn) end)
+        end
+        for _, slot in ipairs(DHGrp.Slots) do
+            local g = DHGrp.G[slot]
+            if g then
+                row(tostring(g.name or "Group"), nil, function()
+                    close()
+                    DHInv.Send("group", m, slot)
+                end)
+            end
+        end
+        row("Back", Color3.fromRGB(150, 150, 160), function() DHMsg.Menu(m, mine) end)
+    end
+
+    -- Report: pick a reason, the report goes to the staff queue (5 per 24 hours)
+    DHMsg.ReportMenu = function(m, mine)
+        if DHMsg.MenuFrame and DHMsg.MenuFrame.Parent then DHMsg.MenuFrame:Destroy() end
+        local dim = Instance.new("TextButton", Content)
+        DHMsg.MenuFrame = dim
+        dim.Size = UDim2.new(1, 0, 1, 0)
+        dim.BackgroundColor3 = Color3.new(0, 0, 0)
+        dim.BackgroundTransparency = 0.45
+        dim.BorderSizePixel = 0
+        dim.Text = ""
+        dim.AutoButtonColor = false
+        dim.ZIndex = 60
+        local card = Instance.new("Frame", dim)
+        card.AnchorPoint = Vector2.new(0.5, 0.5)
+        card.Position = UDim2.new(0.5, 0, 0.5, 0)
+        card.Size = UDim2.new(0, 210, 0, 0)
+        card.AutomaticSize = Enum.AutomaticSize.Y
+        card.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+        card.BorderSizePixel = 0
+        card.ZIndex = 61
+        Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
+        local cp = Instance.new("UIPadding", card)
+        cp.PaddingTop, cp.PaddingBottom = UDim.new(0, 10), UDim.new(0, 10)
+        cp.PaddingLeft, cp.PaddingRight = UDim.new(0, 10), UDim.new(0, 10)
+        local cl = Instance.new("UIListLayout", card)
+        cl.Padding = UDim.new(0, 6)
+        cl.SortOrder = Enum.SortOrder.LayoutOrder
+        local function close() pcall(function() dim:Destroy() end) end
+        dim.MouseButton1Click:Connect(close)
+        local t = Instance.new("TextLabel", card)
+        t.LayoutOrder = 1
+        t.Size = UDim2.new(1, 0, 0, 16)
+        t.BackgroundTransparency = 1
+        t.Font = Enum.Font.GothamBold
+        t.TextSize = 13
+        t.TextColor3 = Color3.new(1, 1, 1)
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.TextTruncate = Enum.TextTruncate.AtEnd
+        t.Text = "Report " .. m.name
+        t.ZIndex = 62
+        local order = 2
+        local function reason(label, code)
+            local b = Instance.new("TextButton", card)
+            b.LayoutOrder = order
+            order = order + 1
+            b.Size = UDim2.new(1, 0, 0, 30)
+            b.BackgroundColor3 = Color3.fromRGB(36, 36, 46)
+            b.BorderSizePixel = 0
+            b.Font = Enum.Font.GothamBold
+            b.TextSize = 12
+            b.TextColor3 = code == "back" and Color3.fromRGB(150, 150, 160) or Color3.new(1, 1, 1)
+            b.TextXAlignment = Enum.TextXAlignment.Left
+            b.Text = "  " .. label
+            b.ZIndex = 62
+            Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+            b.MouseButton1Click:Connect(function()
+                close()
+                if code == "back" then DHMsg.Menu(m, mine) return end
+                task.spawn(function()
+                    local d, e = DHTicket.Call("rsend", {target = m.uid, tname = m.name, room = DHMsg.Cur, body = tostring(m.body or ""), reason = code})
+                    if d then DHMsg.SetStatus("Report sent. Thank you.", Color3.fromRGB(100, 220, 140))
+                    else DHMsg.SetStatus(tostring(e), Color3.fromRGB(255, 120, 120)) end
+                end)
+            end)
+        end
+        reason("Spam", "spam")
+        reason("Rude words", "rude")
+        reason("Selling / buying", "selling")
+        reason("Scam / link", "scam")
+        reason("Other", "other")
+        reason("Back", "back")
+    end
+
     DHMsg.AddMsg = function(key, m, mine)
         local sc = DHMsg.Scrolls[key]
         if not sc then return end
@@ -26735,24 +27377,22 @@ function DHMsg.Build()
             tg.Text = "BOT"
             Instance.new("UICorner", tg).CornerRadius = UDim.new(0, 4)
         end
-        if not mine and m.role ~= "bot" then
-            local mb = Btn(head, "Mute", 38, 14)
+        if m.role ~= "bot" then
+            local mb = Btn(head, "", 24, 16)
             mb.AnchorPoint = Vector2.new(1, 0.5)
             mb.Position = UDim2.new(1, 0, 0.5, 0)
-            mb.TextSize = 9
-            mb.MouseButton1Click:Connect(function()
-                DHMsg.Mute[m.name] = true
-                DHMsg.Save()
-                for _, list in pairs(DHMsg.Rows) do
-                    for i = #list, 1, -1 do
-                        if list[i].name == m.name then
-                            pcall(function() list[i].row:Destroy() end)
-                            table.remove(list, i)
-                        end
-                    end
-                end
-                DHMsg.SetStatus("Muted " .. m.name, Color3.fromRGB(100, 220, 140))
-            end)
+            mb.BackgroundTransparency = 1
+            mb.AutoButtonColor = false
+            -- three dots drawn as shapes (the font has no "⋮" sign and showed an empty box)
+            for i = 0, 2 do
+                local d = Instance.new("Frame", mb)
+                d.Size = UDim2.new(0, 3, 0, 3)
+                d.Position = UDim2.new(0.5, -1, 0.5, -6 + i * 5)
+                d.BackgroundColor3 = Color3.fromRGB(190, 190, 200)
+                d.BorderSizePixel = 0
+                Instance.new("UICorner", d).CornerRadius = UDim.new(1, 0)
+            end
+            mb.MouseButton1Click:Connect(function() DHMsg.Menu(m, mine) end)
         end
 
         local body = Label(bub, m.body, 12, Color3.new(1, 1, 1))
@@ -26836,7 +27476,7 @@ function DHMsg.Build()
     rs.ZIndex = 4
     rs.CanvasSize = UDim2.new(0, 0, 0, 0)
     rs.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    local rt = Label(rs, "RULES AND LIMITS\n\n- Modes: Server = players in your current server. Map = every server of this game. Global = every server of every game. Private = just 2 people.\n- ON = this mode is checked every 3 seconds and you get a notification for new messages, even when this tab is closed. OFF = nothing is sent or read for that mode.\n- Max 200 characters per message.\n- You can send 1 message every 3 seconds (Global: every 10 seconds).\n- Messages are deleted after about 1 day.\n- Private: both of you must set the OTHER person's username as partner. It is only unlisted, NOT secret or encrypted. Do not share passwords or personal info.\n- Messages are not filtered by Roblox. Names and photos are set by the sender and can be faked.\n- Mute hides a sender by name. Unmute brings everyone back.\n- Only DaffzHub users can see these messages.", 11, Color3.fromRGB(205, 205, 212))
+    local rt = Label(rs, "RULES AND LIMITS\n\n- Modes: Server = players in your current server. Map = every server of this game. Global = every server of every game. Private = just 2 people.\n- ON = this mode is checked every 3 seconds and you get a notification for new messages, even when this tab is closed. OFF = nothing is sent or read for that mode.\n- Max 200 characters per message.\n- You can send 1 message every 3 seconds (Global: every 10 seconds).\n- Daily limit: 65 messages per 24 hours per account, all rooms together (Server, Map, Global, Private and Group count as one). When it is used up, wait until it frees up again.\n- Filter: rude words, selling or buying accounts and links (roblox.com is allowed) are blocked and do not count as sent. 4 blocked messages in 24 hours give a 24 hour message ban. 8 give a 48 hour ban, then the count starts again.\n- Invite (Private or Group): 7 per hour, valid for 10 minutes, and the other person must accept.\n- Report: 5 per 24 hours. Send only real reports; false reports can lead to a ban.\n- Messages are deleted after about 1 day.\n- Private: both of you must set the OTHER person's username as partner. It is only unlisted, NOT secret or encrypted. Do not share passwords or personal info.\n- Messages are not filtered by Roblox. Names and photos are set by the sender and can be faked.\n- Mute hides a sender by name. Block hides a person for good and stops their invites. Unmute brings everyone back.\n- Only DaffzHub users can see these messages.", 11, Color3.fromRGB(205, 205, 212))
     rt.Size = UDim2.new(1, -6, 0, 0)
     rt.AutomaticSize = Enum.AutomaticSize.Y
     rt.ZIndex = 4
@@ -26871,7 +27511,7 @@ function DHMsg.Build()
     gs.ZIndex = 4
     gs.CanvasSize = UDim2.new(0, 0, 0, 0)
     gs.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    local gt = Label(gs, "HOW TO USE MESSAGE\n\n1. First time: read the notice and tap \"I understand, turn on\".\n\n2. Pick a mode with the tabs at the top. Tap OFF to turn that mode ON. Only modes that are ON are checked, and you get a notification for new messages even when this tab is closed.\n\nMODES\n- Server: chat with DaffzHub users in the SAME server as you right now. When you join another server, you see that server's chat.\n- Map: chat with DaffzHub users in ANY server of this game (same map).\n- Global: chat with every DaffzHub user in every game. You can send only once every 10 seconds.\n- Private: only 2 people. Type your friend's Roblox username and tap Set. Your friend must also set YOUR username. It is NOT secret.\n- Group: a chat for friends with a secret code (see GROUPS below).\n\n3. Type your message and tap Send (or press Enter). Max 200 characters.\n\n4. Tap Mute on a message to hide that person. Unmute brings everyone back.\n\n5. Badges: OWNER (shimmering red) and ADMIN (shimmering yellow) are DaffzHub staff.\n\n6. Want messages in your language? Open the Translate tab: Auto-translate (messages here), Translate (type text), Chat (Roblox chat), Screen (drag a box on the screen to translate the text inside).\n\n7. Who is here? Info tab > DAFFZHUB USERS shows DaffzHub users in your server.\n\nGROUPS\nTap the Group tab, then Manage. \"Make new group\" gives you a code: copy it and send it to friends. They paste it in \"Code from a friend\" and tap \"Join with code\". Each group has its own On/Off and its own messages. The name of the group is set once, by the first person who gives one, and everybody sees it. You can be in 3 groups and a group holds 5 people. Nobody can be kicked and a group cannot be closed: to get rid of someone, make a new group. Groups are not encrypted.\n\nSee Rules for every limit.", 11, Color3.fromRGB(205, 205, 212))
+    local gt = Label(gs, "HOW TO USE MESSAGE\n\n1. First time: read the notice and tap \"I understand, turn on\".\n\n2. Pick a mode with the tabs at the top. Tap OFF to turn that mode ON. Only modes that are ON are checked, and you get a notification for new messages even when this tab is closed.\n\nMODES\n- Server: chat with DaffzHub users in the SAME server as you right now. When you join another server, you see that server's chat.\n- Map: chat with DaffzHub users in ANY server of this game (same map).\n- Global: chat with every DaffzHub user in every game. You can send only once every 10 seconds.\n- Private: only 2 people. Type your friend's Roblox username and tap Set. Your friend must also set YOUR username. It is NOT secret.\n- Group: a chat for friends with a secret code (see GROUPS below).\n\n3. Type your message and tap Send (or press Enter). Max 200 characters.\n\n4. Tap the three dots at the end of a message bubble. You can Copy the text, Reply, Mute, Block or Report the sender, Invite them to a Private chat, or Invite them to one of your groups (Close just closes the menu). Mute and Block hide that person; the Unmute button brings everyone back.\n\n- Invite: the other person gets a popup and taps Accept or Decline. An invite is valid for 10 minutes. Invite Group opens a page with your groups and a Back button.\n- Report: pick a reason; it goes to the DaffzHub staff queue. The staff decide what to do.\n- Block: you no longer see anything from that person, and they cannot invite you.\n\n5. Badges: OWNER (shimmering red) and ADMIN (shimmering yellow) are DaffzHub staff.\n\n6. Want messages in your language? Open the Translate tab: Auto-translate (messages here), Translate (type text), Chat (Roblox chat), Screen (drag a box on the screen to translate the text inside).\n\n7. Who is here? Info tab > DAFFZHUB USERS shows DaffzHub users in your server.\n\nGROUPS\nTap the Group tab, then Manage. \"Make new group\" gives you a code: copy it and send it to friends. They paste it in \"Code from a friend\" and tap \"Join with code\". Each group has its own On/Off and its own messages, and a group you are in starts ON by itself. The name of the group is set once, by the first person who gives one, and everybody sees it. You can be in 3 groups and a group holds 5 people. Nobody can be kicked and a group cannot be closed: to get rid of someone, make a new group. Groups are not encrypted.\n\nLIMITS IN SHORT\nMessages: 65 per 24 hours, all rooms together (the tab shows how many are left). Invites: 7 per hour. Reports: 5 per 24 hours. See Rules for all of it.", 11, Color3.fromRGB(205, 205, 212))
     gt.Size = UDim2.new(1, -6, 0, 0)
     gt.AutomaticSize = Enum.AutomaticSize.Y
     gt.ZIndex = 4
@@ -26909,6 +27549,7 @@ function DHMsg.Build()
     end)
     UnmuteBtn.MouseButton1Click:Connect(function()
         DHMsg.Mute = {}
+        DHMsg.Blocked = {}
         DHMsg.Save()
         DHMsg.SetStatus("Unmuted everyone (applies to new messages)", Color3.fromRGB(100, 220, 140))
     end)
@@ -27085,7 +27726,7 @@ function DHGrp.Load()
             local g = d.groups[s]
             if type(g) == "table" and type(g.code) == "string" and string.match(g.code, "^%w+$") and #g.code >= 10 and #g.code <= 16 then
                 DHGrp.G[s] = {code = g.code, name = DHGrp.CleanName(g.name), token = type(g.token) == "string" and g.token or "", exp = type(g.exp) == "number" and g.exp or 0}
-                DHMsg.On[s] = g.on == true
+                DHMsg.On[s] = true   -- a group you are in starts On (it used to start Off and had to be switched on by hand)
             end
         end
         if type(d.cur) == "string" and DHGrp.G[d.cur] then DHGrp.Cur = d.cur end
@@ -27372,9 +28013,11 @@ function DHGrp.Build()
             n = n + (DHMsg.Unread[s] or 0)
             if DHMsg.On[s] then on = true end
         end
-        tab.Text = "Group" .. (n > 0 and (" (" .. (n > 9 and "9+" or n) .. ")") or "")
-        tab.BackgroundColor3 = DHGrp.IsSlot(DHMsg.Cur) and Color3.fromRGB(55, 55, 78) or Color3.fromRGB(30, 30, 40)
-        tab.TextColor3 = on and Color3.fromRGB(110, 225, 200) or Color3.fromRGB(120, 120, 130)
+        -- same look as the Server / Map / Global / Private tabs: picked = white, On = coloured text and a dot
+        local picked = DHGrp.IsSlot(DHMsg.Cur)
+        tab.Text = "Group" .. (n > 0 and (" (" .. (n > 9 and "9+" or n) .. ")") or "") .. (on and " ●" or "")
+        tab.BackgroundColor3 = picked and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(30, 30, 40)
+        tab.TextColor3 = picked and Color3.fromRGB(15, 15, 15) or (on and Color3.fromRGB(110, 225, 200) or Color3.fromRGB(120, 120, 130))
         if DHGrp.PaintBar then DHGrp.PaintBar() end
     end
 
@@ -27556,6 +28199,7 @@ function DHGrp.Build()
             task.spawn(function() pcall(DHMsg.Pull) end)
         end
     end
+    DHGrp.Refresh = function() Fill() end
     createB.MouseButton1Click:Connect(function()
         Say("Making the group...", true)
         DHGrp.Join(DHGrp.NewCode(), nameBox.Text, Done)
@@ -29945,12 +30589,11 @@ function DHTr.Modern()
             sw.Button:SetAttribute("NoPanic", true)
             sw.Button.Active = false
             b:SetAttribute("DHKeep", true)
-            b.BackgroundTransparency = 1
-            b.TextTransparency = 1
-            b.AutoButtonColor = false
+            DHUI.Ghost(b)
             b.ZIndex = b.ZIndex + 5
             local function paint() sw.Paint(b.Text == "ON") end
             b:GetPropertyChangedSignal("Text"):Connect(paint)
+            b:GetPropertyChangedSignal("BackgroundColor3"):Connect(paint)
             paint()
             if par:IsA("Frame") then CardRow(par) end
         elseif ACTS[b.Text] then
@@ -34440,7 +35083,12 @@ DHAvtBoot = function()
         local f = mk("ScrollingFrame", {Position = UDim2.new(0, 10, 0, 36), Size = UDim2.new(1, -20, 1, -40), BackgroundTransparency = 1,
             BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = Color3.fromRGB(110, 110, 120),
             ScrollingDirection = Enum.ScrollingDirection.XY, CanvasSize = UDim2.new(0, 0, 0, 0), Visible = (i == 1)}, Root)
-        AV.Fit(f, 380, 250)
+        AV.Fit(f, 380, 0)
+        -- the page never scrolls up/down by itself (lists inside it still scroll); only sideways on a narrow window
+        f.ScrollingDirection = Enum.ScrollingDirection.X
+        f:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+            if f.CanvasPosition.Y ~= 0 then f.CanvasPosition = Vector2.new(f.CanvasPosition.X, 0) end
+        end)
         pages[d[1]] = f
         local b = btn(subStrip, d[2], 3 + (i - 1) * 60, 4, 56, 26, (i == 1) and P.sel or P.btn)
         b.TextSize = 10
@@ -34452,14 +35100,52 @@ DHAvtBoot = function()
     pcall(DHSub.Bar, Root, subStrip, true)   -- the same white outline / selected look as the other sub-tab rows
     local sayCopy, sayShop, saySaved, sayPrev, sayWorn, saySkin = says.copy, says.shop, says.saved, says.prev, says.worn, says.skin
     local pvSchedule
+    -- every visit: the page used to scroll down by itself while it was filling. Keep the top in view for ~1.5 s
+    -- (stops at once when the finger / mouse touches the screen)
+    local function guardTop(which)
+        do
+            local UIS2 = game:GetService("UserInputService")
+            AV.GuardId = (AV.GuardId or 0) + 1
+            local gid = AV.GuardId
+            local touched = false
+            local c = UIS2.InputBegan:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then touched = true end
+            end)
+            task.spawn(function()
+                local t0 = os.clock()
+                while os.clock() - t0 < 1.5 and gid == AV.GuardId and not touched and pages[which] do
+                    pcall(function()
+                        local pg = pages[which]
+                        if pg:IsA("ScrollingFrame") and pg.CanvasPosition.Y ~= 0 then pg.CanvasPosition = Vector2.new(0, 0) end
+                        for _, d in ipairs(pg:GetDescendants()) do
+                            if d:IsA("ScrollingFrame") and d.CanvasPosition.Y ~= 0 then d.CanvasPosition = Vector2.new(0, 0) end
+                        end
+                    end)
+                    task.wait(0.05)
+                end
+                c:Disconnect()
+            end)
+        end
+    end
     local function showSub(which)
         for k, f in pairs(pages) do f.Visible = (k == which) end
         for k, b in pairs(subs) do b.BackgroundColor3 = (k == which) and P.sel or P.btn end
+        guardTop(which)
         if which == "prev" and AV.Dirty then pvSchedule(0) end
         if which == "worn" and AV.RefreshNow then AV.RefreshNow() end
         if which == "online" and AV.Net and AV.Net.Paint then AV.Net.Paint() end
     end
     for k, b in pairs(subs) do b.MouseButton1Click:Connect(function() showSub(k) end) end
+    -- the Avatar tab itself opened (first time or again): guard the page that is showing
+    Root:GetPropertyChangedSignal("Visible"):Connect(function()
+        if Root.Visible then
+            for k, f in pairs(pages) do if f.Visible then guardTop(k) end end
+        end
+    end)
+    -- the window size changes when the tab is shown for the first time: guard again then
+    for k, f in pairs(pages) do
+        f:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() if f.Visible then guardTop(k) end end)
+    end
     local snapshotNow, sigOf
     -- one entry point for "the look changed": the preview rebuilds (when it is on screen) or on the next visit
     local function touch()
@@ -35801,7 +36487,7 @@ DHAvtBoot = function()
                         local sig = NET.WantSig()
                         if (sig ~= NET.PushSig and not AV.Busy) or (sig ~= "" and os.clock() - NET.PushAt > 1500) then NET.PushNow() end
                     end
-                    if n % (pages.online.Visible and 7 or 14) == 0 and (NET.On or pages.online.Visible) then task.spawn(NET.Poll) end
+                    if n % (pages.online.Visible and 14 or 40) == 0 and (NET.On or pages.online.Visible) then task.spawn(NET.Poll) end
                     NET.Manage()
                     if n % 7 == 1 and pages.online.Visible and NET.Paint then NET.Paint() end
                 end)
@@ -38217,6 +38903,34 @@ DHCam.Ui.CapSlider = DHUI.Slider({parent = CamModeSection, pos = UDim2.new(0, 10
         if DHCam.Zoom.On and DHCam.Zoom.Cap then DHCam.ZoomApply() end
     end})
 DHCam.ZoomSync()
+
+-- Modern UI: switches for the on/off buttons, Tap pills for the rest (same logic underneath)
+pcall(function()
+    local isG = function(b) local c = b.BackgroundColor3 return (c.G - c.R) * 255 > 40 and c.G > c.B end
+    local U = DHCam.Ui
+    local function place(o, y, h) o.Position = UDim2.new(0, 10, 0, y) o.Size = UDim2.new(1, -20, 0, h) end
+    place(U.Toggle, 34, 28)
+    place(U.LockBtn, 64, 28)
+    U.Label.Position = UDim2.new(0, 10, 0, 96)
+    presetRow.Position = UDim2.new(0, 10, 0, 114)
+    presetRow.Size = UDim2.new(1, -20, 0, 28)
+    lowerBtn.Position = UDim2.new(0, 10, 0, 148)
+    lowerBtn.Size = UDim2.new(0.5, -14, 0, 28)
+    higherBtn.Position = UDim2.new(0.5, 4, 0, 148)
+    higherBtn.Size = UDim2.new(0.5, -14, 0, 28)
+    camNote.Position = UDim2.new(0, 10, 0, 182)
+    camNote.Size = UDim2.new(1, -20, 0, 30)
+    place(U.ZoomBtn, 216, 28)
+    place(U.CapBtn, 246, 28)
+    CamModeSection.Size = UDim2.new(1, -20, 0, 326)
+    DHP.RowSwitch(CamModeSection, U.Toggle, isG, "Third Person")
+    DHP.RowSwitch(CamModeSection, U.LockBtn, isG, "Camera Lock")
+    DHP.RowSwitch(CamModeSection, U.ZoomBtn, isG, "Zoom Unlock (no limit)")
+    DHP.RowSwitch(CamModeSection, U.CapBtn, isG, "Max Limit")
+    for _, pb in ipairs(presetRow:GetChildren()) do if pb:IsA("TextButton") then DHUI.Act(pb) end end
+    DHUI.Act(lowerBtn)
+    DHUI.Act(higherBtn)
+end)
 end
 
 
@@ -38910,6 +39624,7 @@ function BuildOtherSettings()
 
     -- life above 5 means an important notice (exploiter): it goes to the front and stays 5 seconds
     local function AlertToast(text, color, life)
+        if DHNotif and DHNotif.On == false then return end   -- Setting > Notifications is OFF
         local important = life ~= nil and life > 5
         local item = {text = text, color = color, life = important and 5 or (life or 2.5)}
         if important then
@@ -38973,6 +39688,28 @@ function BuildOtherSettings()
         if not DHAuto.Set(on) and DHAutoToggle then DHAutoToggle.Set(false) end
     end)
     if DHAuto.On then DHAutoToggle.Set(true) end
+    do
+        local nt = AddToggle("Notifications", "Pop-up notices (new messages, detections, invites). Turn OFF to stop them", function(on) DHNotif.Set(on) end)
+        DHNotifToggle = nt
+        task.defer(function() pcall(function() nt.Set(DHNotif == nil or DHNotif.On ~= false) end) end)
+    end
+end
+
+-- Setting > Notifications: ON = pop-up notices are shown (messages, detections, invites...). OFF = none. Saved in Daffzhub_file/Notif.json
+DHNotif = {On = true, Path = "Daffzhub_file/Notif.json"}
+pcall(function()
+    if readfile and isfile and isfile(DHNotif.Path) then
+        local d = game:GetService("HttpService"):JSONDecode(readfile(DHNotif.Path))
+        if type(d) == "table" and d.on == false then DHNotif.On = false end
+    end
+end)
+function DHNotif.Set(on)
+    DHNotif.On = on == true
+    pcall(function()
+        if not (writefile and makefolder and isfolder) then return end
+        if not isfolder("Daffzhub_file") then makefolder("Daffzhub_file") end
+        writefile(DHNotif.Path, game:GetService("HttpService"):JSONEncode({on = DHNotif.On}))
+    end)
 end
 
 pcall(BuildOtherSettings)
@@ -39600,7 +40337,7 @@ DHStaffBoot = function()
     function S.Call(op, extra)
         local t = {action = "staff", op = op, uid = Player.UserId}
         local key = DHDet and DHDet.Key or ""
-        if key ~= "" or op == "accept" or op == "appeal" or op == "tsend" or op == "tmine" or op == "tcloseme" then
+        if key ~= "" or op == "accept" or op == "appeal" or op == "rsend" or op == "isend" or op == "iresp" or op == "tsend" or op == "tmine" or op == "tcloseme" then
             local nm = Player.DisplayName
             if DHFake and DHFake.Ents and DHFake.Ents[Player] then nm = DHFake.Ents[Player].RealDisp end -- the staff always sees your real name
             if nm == nil or nm == "" then nm = Player.Name end
@@ -39759,6 +40496,9 @@ DHStaffBoot = function()
         end
         if S.OffUi then S.OffUi.info.Text = why and ("Reason: " .. why) or "The owner turned DaffzHub off for a while." end
     end
+
+    DHStaffShowOff = S.ShowOff
+    task.defer(DHStatus.Start)
 
     -- ---------- Setting tab: row + panel ----------
     local panel = N("Frame", SettingContent, {Size = UDim2.new(1, -20, 1, -20), Position = UDim2.new(0, 10, 0, 10), BackgroundColor3 = C.bg, BorderSizePixel = 0, ZIndex = 30, Visible = false, Active = true})
@@ -40216,6 +40956,37 @@ DHStaffBoot = function()
         end
     end
 
+    -- ===== Reports (owner + admin): grouped by the reported person, reports older than 7 days disappear =====
+    local rpp = AddTab("reports", "Reports", false, function() S.RefreshReports() end)
+    local rpMsg = Lbl(rpp, "", {Size = UDim2.new(1, -6, 0, 14), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, TextSize = 10})
+    function S.RefreshReports()
+        local data, err = S.Call("rlist")
+        Clear(rpp, 100)
+        if not data then Say(rpMsg, tostring(err), C.bad) return end
+        S.RpSeen = #data.reports
+        Say(rpMsg, #data.reports == 0 and "No open reports." or (#data.reports .. " reported player(s). Most reports first."))
+        for i, g in ipairs(data.reports) do
+            local it = Item(rpp, 96, 100 + i)
+            Lbl(it, tostring(g.name or g.uid) .. "  (ID " .. tostring(g.uid) .. ")  |  " .. g.count .. " report(s)  |  " .. when(g.last), {Size = UDim2.new(1, -12, 0, 14), Position = UDim2.new(0, 8, 0, 3), Font = Enum.Font.GothamBold, TextWrapped = false})
+            local lines = {}
+            for _, r in ipairs(g.items or {}) do
+                lines[#lines + 1] = tostring(r.reason) .. " (" .. tostring(r.by or "?") .. "): " .. tostring(r.text or "")
+            end
+            Lbl(it, table.concat(lines, "\n"), {Size = UDim2.new(1, -16, 0, 40), Position = UDim2.new(0, 8, 0, 20), TextSize = 10, TextYAlignment = Enum.TextYAlignment.Top})
+            local ok = Btn(it, "Action taken", C.green, {Size = UDim2.new(0.5, -10, 0, 26), Position = UDim2.new(0, 8, 0, 64)})
+            local no = Btn(it, "Dismiss", C.grey, {Size = UDim2.new(0.5, -10, 0, 26), Position = UDim2.new(0.5, 2, 0, 64)})
+            local function Dn(acc)
+                Do(function()
+                    local d2, e2 = S.Call("rdone", {target = g.uid, tname = g.name, accept = acc})
+                    if not d2 then Say(rpMsg, tostring(e2), C.bad) end
+                    S.RefreshReports()
+                end)
+            end
+            ok.MouseButton1Click:Connect(function() Dn(true) end)
+            no.MouseButton1Click:Connect(function() Dn(false) end)
+        end
+    end
+
     -- ===== Log (owner) =====
     local lg = AddTab("log", "Log", true, function() S.RefreshLog() end)
     local lTop = Item(lg, 30, 1)
@@ -40338,6 +41109,7 @@ DHStaffBoot = function()
         end
         if type(data.flags) == "table" then
             S.Flags = data.flags
+            pcall(DHStatus.SetServer, data.flags.server == true)
             if DHCp and DHCp.SetLocked then pcall(DHCp.SetLocked, S.Flags.control == true) end
             if S.Role == "owner" then pcall(S.PaintSwitches) end
         end
@@ -42641,8 +43413,13 @@ featureItems = {
     "   • On/Off per mode with notifications",
     "   • Chat bubbles with Roblox profile photos, Mute",
     "   • Group: a private chat for friends with a secret code",
-    "     (max 5 people per group, 3 groups per person)",
-    "   • Rules & Guide buttons",
+    "     (max 5 people per group, 3 groups per person, a group you are in starts ON)",
+    "   • Three dots on every bubble: Copy, Reply, Mute, Block, Report,",
+    "     Invite Private, Invite Group (the other person taps Accept or Decline)",
+    "   • Report goes to a queue in the Staff Panel (5 per 24 hours); Invite 7 per hour",
+    "   • 65 messages per 24 hours per account, all rooms together (the tab shows how many are left)",
+    "   • Filter: rude words, account trading and links are blocked. 4 blocked messages = 24 hour ban, 8 = 48 hours",
+    "   • Rules & Guide buttons (updated for the new menu and limits)",
     "   • Owner / Admin badges",
     "",
     "🌐 TRANSLATE TAB",
@@ -42651,9 +43428,6 @@ featureItems = {
     "   • Chat view: translate other players' game chat",
     "   • Screen: drag a box over game text and translate it",
     "   • From and To language with Swap, 18 languages",
-    "   • Guide with every limit",
-    "   • 80 messages per 24 hours per account (the tab shows how many are left)",
-    "   • Filter: rude words and selling or buying accounts are blocked, 4 blocked messages give a 2 hour block",
     "",
     "🧍 AVATAR (sub-tab of Character)",
     "   • Copy another player's look (even if they are not in your server): all parts or only the parts you pick",
@@ -42708,7 +43482,12 @@ featureItems = {
     "   • Move Button (move, resize or hide game buttons)",
     "   • Auto Execute (DaffzHub loads again after you change server)",
     "   • Reload GUI (close DaffzHub and load it again)",
-    "   • Server status on Home (seats when many people are online)",
+    "   • Server status on Home and Info (seats when many people are online)",
+    "   • Server off / limited notice: the server features pause by themselves when the server is attacked or overloaded, the rest of the hub keeps working",
+    "   • Notifications switch (Other Settings): turn the pop-up notices off or on",
+    "   • What's New pop-up: shows once per update, and stays in the Home tab",
+    "   • Small warning for limited executors (Xeno, Solara)",
+    "   • Modern look: switches and Tap buttons in Setting (Camera Mode, Theme), Mods, Music, Flick & Lock",
     "   • Two servers with automatic backup (Message, Online, ChatBot)",
     "",
     "💳 CREDIT TAB",
@@ -44762,6 +45541,32 @@ DHMoved.Try("Freecam+Crosshair -> Mods", DHMoved.ToMods)
 DHMoved.Try("FOV -> Setting", DHMoved.FovToSetting)
 DHMoved.Try("Un-Freeze -> Player", DHMoved.UnToPlayer)
 DHMoved.Try("Flick+Shiftlock -> Controls", DHMoved.ToControls)
+
+-- Modern UI for the Mods tab: every old colored action button becomes a Tap pill (dark, thin outline in its old color).
+-- Chips in grids, switches, dropdowns and buttons that already have the new look are left alone. New buttons are styled too.
+DHModsUI = {}
+function DHModsUI.One(b)
+    if not (b:IsA("TextButton") and b.Parent) then return end
+    if b:GetAttribute("DHModsUI") or b:GetAttribute("DHKeep") or b:GetAttribute("DHSwitch") or b:GetAttribute("NoPanic") then return end
+    if b.Text == "" or b.TextTransparency >= 1 or b.BackgroundTransparency >= 1 then return end
+    if b:FindFirstChild("DHStroke") or (b.Size.Y.Scale == 0 and b.Size.Y.Offset < 22) then return end
+    local par = b.Parent
+    if par:GetAttribute("DHRow") or par:GetAttribute("DHRowSw") or par:FindFirstChildOfClass("UIGridLayout") then return end
+    if par.Name == "DHRowSw" or par:IsA("TextBox") then return end
+    b:SetAttribute("DHModsUI", true)
+    local c = b.BackgroundColor3
+    local sat = math.max(c.R, c.G, c.B) - math.min(c.R, c.G, c.B)
+    DHUI.Flat(b, Color3.fromRGB(44, 44, 44), sat > 0.2 and c or nil)
+end
+function DHModsUI.Run()
+    local sc = DHMods and DHMods.Scroll
+    if not sc then return end
+    for _, d in ipairs(sc:GetDescendants()) do pcall(DHModsUI.One, d) end
+    sc.DescendantAdded:Connect(function(d)
+        if d:IsA("TextButton") then task.defer(function() pcall(DHModsUI.One, d) end) end
+    end)
+end
+DHMoved.Try("Modern Mods buttons", DHModsUI.Run)
 
 -- MODERN UI (Character tab: Avatar, Emote, Mood, Animation): one pass over the pages that exist now (no watcher: the emote list holds thousands of cells)
 DHCharUI = {}
@@ -47304,6 +48109,7 @@ function DHTheme.Build()
         b.TextColor3 = Color3.new(1, 1, 1)
         b.BackgroundColor3 = color
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+        pcall(DHUI.Act, b)   -- Modern UI: same Tap pill as the other tabs
         return b
     end
 
@@ -47320,7 +48126,7 @@ function DHTheme.Build()
 
     local function Refresh()
         for key, b in pairs(tbtns) do
-            b.BackgroundColor3 = (key == DHTheme.Target) and Color3.fromRGB(70, 110, 200) or Color3.fromRGB(45, 45, 45)
+            b.BackgroundColor3 = (key == DHTheme.Target) and Color3.fromRGB(35, 160, 90) or Color3.fromRGB(45, 45, 45)
         end
         local v = C[DHTheme.Target]
         sw.BackgroundColor3 = Color3.fromRGB(v[1], v[2], v[3])
@@ -47664,6 +48470,22 @@ DHChangelogTags = {
 }
 
 DHChangelog = {
+    {id = 27, date = "2026-12-07", title = "What's New", items = {
+        "DaffzHub 2.1 is here.",
+        {"Added", "Message: three dots on every chat bubble. Copy, Reply, Mute, Block, Report, Invite to Private and Invite to Group. The other person gets a popup and taps Accept or Decline. Invite Group opens a page with your groups and a Back button."},
+        {"Added", "Report goes to a queue that the DaffzHub staff can read and answer. Block hides a person and stops their invites."},
+        {"Added", "A group you are in now starts ON by itself, and the Group sub-tab lights up like the other modes."},
+        {"Added", "Notifications switch in Setting: turn the pop-up notices off or on. The What's New pop-up shows once per update, and What's New stays in the Home tab."},
+        {"Added", "Small warning for limited executors (Xeno, Solara): some features may not work there."},
+        {"Added", "Server status on Info, and the server pauses its features by itself when it is attacked or overloaded. The rest of the hub keeps working."},
+        {"Changed", "New limits per account, kept on the server: Message 65 per 24 hours, all rooms together. 4 blocked messages give a 24 hour ban, 8 give a 48 hour ban. Control Player 2 players per 24 hours with a 45 second wait. Invite 7 per hour. Report 5 per 24 hours."},
+        {"Changed", "Modern look: Camera Mode and Theme in Setting, Mods buttons, Music sound effects (sliders, 8D Spin switch), and the switches in Flick & Lock. Library > Online now shows the views of each script."},
+        {"Changed", "Shiftlock now works like the real Shiftlock: your body faces the camera, the camera sits over your shoulder, with a crosshair in the middle. It turns off when you respawn."},
+        {"Changed", "Message Guide and Rules updated for the new menu and limits. The ChatBot Rate limit notice now explains what it means."},
+        {"Fixed", "Avatar sub-tabs no longer slide down by themselves when you open them."},
+        {"Fixed", "Flick works together with Shiftlock. Emote thumbnails that did not load are tried again."},
+        {"Fixed", "Info tab: every title now stays above its own content. The ChatBot Copy and To game chat buttons look the same."},
+    }},
     {id = 26, date = "2026-11-23", title = "What's New", items = {
         "DaffzHub 2.0 is here.",
         {"Added", "New main frame: a title bar with the tab name, live FPS, PING and PLAYER numbers (only the numbers are colored), and Hide, Delete and other buttons in rounded pills. All of it follows your theme."},
@@ -47703,15 +48525,6 @@ DHChangelog = {
         {"Added", "Visual tab > Adjust > Full Bright: strength slider, force daytime and remove fog. Low Graphics, Hide Player and Full Bright have Save and Reset buttons."},
         {"Changed", "Low Graphics, Hide Player and Full Bright moved from Setting to the Visual tab, and Black Screen moved from Player to Visual > Performance."},
         {"Changed", "Features moved to a better tab: Freecam and Crosshair are in Mods, FOV is in Setting, Unfreeze / Un-Ice / Un-Jail are in Player, Flick and Shiftlock are in Controls (sub-tab Flick & Lock)."},
-    }},
-    {id = 24, date = "2026-11-14", title = "What's New", items = {
-        "DaffzHub 1.2 is here.",
-        {"Added", "Home tab (the old Credit tab, now at the top): checks which functions your executor has, shows which DaffzHub features will not work, a safe Test button and Copy report."},
-        {"Added", "Control Player: control another DaffzHub user in your server, with their permission. You see through their camera and steer them with a joystick and a Jump button. They can stop it at any time. Use Control in the Online list."},
-        {"Added", "Controls tab: buttons and a custom joystick for keyboard shortcuts, with your own position, size and look."},
-        {"Added", "Staff Panel (Setting tab, only for Owner and Admin): manage staff, warn, block, kick and announce to DaffzHub users."},
-        {"Changed", "The tabs are tidier, and Home is now the first tab."},
-        {"Fixed", "Online: puppets and avatars of other DaffzHub users show up more reliably."},
     }},
 }
 
@@ -47821,6 +48634,185 @@ end)
 task.spawn(function()
     task.wait(2)
     pcall(DHWhatsNew)
+end)
+
+-- ================================================
+-- START POP-UPS: (1) a warning for executors with limited support (Xeno, Solara), (2) What's New, once per update.
+-- Both are remembered in Daffzhub_file/Seen.json. What's New can always be read again in the Home tab.
+-- ================================================
+DHSeen = {Path = "Daffzhub_file/Seen.json", D = {}}
+pcall(function()
+    if readfile and isfile and isfile(DHSeen.Path) then
+        local d = game:GetService("HttpService"):JSONDecode(readfile(DHSeen.Path))
+        if type(d) == "table" then DHSeen.D = d end
+    end
+end)
+function DHSeen.Save()
+    pcall(function()
+        if not (writefile and makefolder and isfolder) then return end
+        if not isfolder("Daffzhub_file") then makefolder("Daffzhub_file") end
+        writefile(DHSeen.Path, game:GetService("HttpService"):JSONEncode(DHSeen.D))
+    end)
+end
+
+-- a centered card: title, small line, scrolling text lines {text, size, color}, one button. onClose runs when it is closed.
+function DHPopup(title, sub, lines, btnText, onClose)
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "DHPopupUI"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = (ScreenGui.DisplayOrder or 0) + 8
+    gui.Parent = ScreenGui.Parent
+    local dim = Instance.new("Frame", gui)
+    dim.Size = UDim2.new(1, 0, 1, 0)
+    dim.BackgroundColor3 = Color3.new(0, 0, 0)
+    dim.BackgroundTransparency = 0.5
+    dim.BorderSizePixel = 0
+    local card = Instance.new("Frame", dim)
+    card.AnchorPoint = Vector2.new(0.5, 0.5)
+    card.Position = UDim2.new(0.5, 0, 0.5, 0)
+    card.Size = UDim2.new(0, 340, 0, 280)
+    card.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+    card.BorderSizePixel = 0
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
+    local st = Instance.new("UIStroke", card)
+    st.Color = Color3.fromRGB(80, 200, 110)
+    st.Thickness = 1.5
+    local t = Instance.new("TextLabel", card)
+    t.Size = UDim2.new(1, -24, 0, 22)
+    t.Position = UDim2.new(0, 12, 0, 10)
+    t.BackgroundTransparency = 1
+    t.Font = Enum.Font.GothamBold
+    t.TextSize = 17
+    t.TextColor3 = Color3.new(1, 1, 1)
+    t.TextXAlignment = Enum.TextXAlignment.Left
+    t.RichText = true
+    t.Text = title
+    local sb = Instance.new("TextLabel", card)
+    sb.Size = UDim2.new(1, -24, 0, 14)
+    sb.Position = UDim2.new(0, 12, 0, 34)
+    sb.BackgroundTransparency = 1
+    sb.Font = Enum.Font.Gotham
+    sb.TextSize = 11
+    sb.TextColor3 = Color3.fromRGB(150, 150, 160)
+    sb.TextXAlignment = Enum.TextXAlignment.Left
+    sb.Text = sub or ""
+    local sc = Instance.new("ScrollingFrame", card)
+    sc.Size = UDim2.new(1, -24, 1, -104)
+    sc.Position = UDim2.new(0, 12, 0, 54)
+    sc.BackgroundTransparency = 1
+    sc.BorderSizePixel = 0
+    sc.ScrollBarThickness = 3
+    sc.CanvasSize = UDim2.new(0, 0, 0, 0)
+    sc.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    local ll = Instance.new("UIListLayout", sc)
+    ll.Padding = UDim.new(0, 4)
+    ll.SortOrder = Enum.SortOrder.LayoutOrder
+    for i, ln in ipairs(lines) do
+        local l = Instance.new("TextLabel", sc)
+        l.LayoutOrder = i
+        l.Size = UDim2.new(1, -6, 0, 0)
+        l.AutomaticSize = Enum.AutomaticSize.Y
+        l.BackgroundTransparency = 1
+        l.RichText = true
+        l.Font = Enum.Font.Gotham
+        l.TextSize = ln[2] or 12
+        l.TextColor3 = ln[3] or Color3.fromRGB(215, 215, 215)
+        l.TextWrapped = true
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.Text = ln[1]
+    end
+    local b = Instance.new("TextButton", card)
+    b.Size = UDim2.new(1, -24, 0, 34)
+    b.Position = UDim2.new(0, 12, 1, -44)
+    b.BackgroundColor3 = Color3.fromRGB(35, 160, 90)
+    b.BorderSizePixel = 0
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 13
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Text = btnText or "Got it"
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+    local closed = false
+    b.MouseButton1Click:Connect(function()
+        if closed then return end
+        closed = true
+        pcall(function() gui:Destroy() end)
+        if onClose then pcall(onClose) end
+    end)
+    return gui
+end
+
+-- Xeno and Solara run only part of what DaffzHub needs. We say so once and list what is missing on THIS executor.
+function DHExecWarn(done)
+    local name = ""
+    pcall(function() name = tostring((identifyexecutor or getexecutorname)()) end)
+    local low = string.lower(name)
+    if not (string.find(low, "xeno", 1, true) or string.find(low, "solara", 1, true)) then done() return end
+    if DHSeen.D.exec == name then done() return end
+    -- the checks name the functions directly (the same way the rest of DaffzHub uses them)
+    local checks = {
+        {"Online, Message, ChatBot", function() return request or http_request or (syn and syn.request) or (http and http.request) end},
+        {"Control Player", function() return (WebSocket and WebSocket.connect) or (syn and syn.websocket and syn.websocket.connect) end},
+        {"Saving settings and scripts", function() return writefile and readfile and isfile end},
+        {"Copy buttons", function() return setclipboard or toclipboard or (syn and syn.write_clipboard) end},
+        {"Auto Execute", function() return queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport) end},
+        {"Controls (keyboard buttons)", function() return keypress end},
+    }
+    local lines = {
+        {"You are using <b>" .. name .. "</b>. DaffzHub works best on a stronger executor (for example Delta). On " .. name .. " some features can be missing or stop working.", 12},
+        {"Missing on your executor right now:", 12, Color3.fromRGB(255, 200, 0)},
+    }
+    local missing = 0
+    for _, c in ipairs(checks) do
+        local okc, have = pcall(c[2])
+        if not (okc and have) then
+            missing = missing + 1
+            lines[#lines + 1] = {"•  " .. c[1], 12, Color3.fromRGB(255, 130, 130)}
+        end
+    end
+    if missing == 0 then lines[#lines + 1] = {"Nothing important is missing. Some scripts in the Script tab may still fail.", 12, Color3.fromRGB(100, 220, 140)} end
+    lines[#lines + 1] = {"Everything that works keeps working. The Home tab > Executor check shows the full list.", 11, Color3.fromRGB(150, 150, 160)}
+    DHPopup("Limited support: " .. name, "Shown once for this executor", lines, "I understand", function()
+        DHSeen.D.exec = name
+        DHSeen.Save()
+        done()
+    end)
+end
+
+-- What's New: shown once for each update (the newest entry of the changelog). Read it again any time in the Home tab.
+function DHWhatsPopup()
+    local e = DHChangelog and DHChangelog[1]
+    if not e then return end
+    local seen = tonumber(DHSeen.D.whats) or 0
+    local g = getgenv and getgenv() or _G
+    if e.id <= seen or g.DHWhatsShownRun == e.id then return end
+    g.DHWhatsShownRun = e.id
+    local function Esc(x) x = x:gsub("&", "&amp;") x = x:gsub("<", "&lt;") x = x:gsub(">", "&gt;") return x end
+    local function Hex(c) return string.format("#%02X%02X%02X", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)) end
+    local lines = {}
+    for _, it in ipairs(e.items) do
+        if type(it) == "string" then lines[#lines + 1] = {"•  " .. Esc(it), 12} end
+    end
+    for _, tg in ipairs(DHChangelogTags) do
+        for _, it in ipairs(e.items) do
+            if type(it) == "table" and it[1] == tg.key then
+                lines[#lines + 1] = {'<font color="' .. Hex(tg.color) .. '">●  ' .. tg.key .. ":</font>  " .. Esc(tostring(it[2])), 12}
+            end
+        end
+    end
+    lines[#lines + 1] = {"You can read this again any time in the Home tab > What's New.", 11, Color3.fromRGB(150, 150, 160)}
+    DHPopup("What's New  <font color=\"#50C86E\">NEW</font>", tostring(e.title or "What's New") .. "  (" .. tostring(e.date or "") .. ")", lines, "Got it", function()
+        DHSeen.D.whats = e.id
+        DHSeen.Save()
+    end)
+end
+
+task.spawn(function()
+    task.wait(4)
+    pcall(function()
+        if DHNotif and DHNotif.On == false then return end
+        DHExecWarn(function() task.defer(function() pcall(DHWhatsPopup) end) end)
+    end)
 end)
 
 DHBoot.On = false
