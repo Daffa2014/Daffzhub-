@@ -16,7 +16,7 @@ local ok, err = pcall(function()
 -- UPDATE GUARD: if a newer DaffzHub exists, this old copy loads it and stops.
 -- version.txt (public repo) holds two things: the newest version number and the link of the newest file.
 -- ================================================
-DHVersionNumber = "3.0"
+DHVersionNumber = "3.1"
 DHCredit = "DaffzHub by Daffz"
 DHMark1 = "daffz-21ec-967f"
 
@@ -349,6 +349,7 @@ local function Dragify(frame)
     UIS.InputChanged:Connect(function(input)
         if dragging and input == dragInput then
             local delta = input.Position - startInput
+            if frame == FBFrame and delta.Magnitude > 6 then frame:SetAttribute("DHMoved", true) end   -- 3.1: you moved it yourself, so it stops giving way to the chat
             frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
             DHBoot.Clamp(frame)
         end
@@ -357,7 +358,7 @@ end
 
 FBFrame = Instance.new("Frame", ScreenGui)
 FBFrame.Size = UDim2.new(0, 140, 0, 40)
-FBFrame.Position = UDim2.new(0, 10, 0, 5 + (tonumber(select(2, pcall(function() return game:GetService("GuiService"):GetGuiInset().Y end))) or 36))
+FBFrame.Position = UDim2.new(0.043, 0, 0.301, -(tonumber(select(2, pcall(function() return game:GetService("GuiService"):GetGuiInset().Y end))) or 0))
 FBFrame.BackgroundColor3 = Color3.fromRGB(10,10,10)
 FBFrame.Active = true
 FBFrame.ClipsDescendants = true
@@ -539,6 +540,36 @@ function DHBoot.ChipPlace()
 end
 DHBoot.ChipPlace()
 FBFrame:GetPropertyChangedSignal("Position"):Connect(DHBoot.ChipPlace)
+
+-- 3.1: the floating button gives way to the Roblox chat. It stays at the old place (top left); only when the chat window sits on
+-- it, it moves just below the chat. If you drag it yourself, it stays where you put it.
+DHFB = {Home = FBFrame.Position}
+function DHFB.ChatRect()
+    local okc, on = pcall(function() return game:GetService("StarterGui"):GetCoreGuiEnabled(Enum.CoreGuiType.Chat) end)
+    if okc and on == false then return nil end
+    local ok, pos, size = pcall(function()
+        local w = game:GetService("TextChatService"):FindFirstChildOfClass("ChatWindowConfiguration")
+        if w and w.Enabled then return w.AbsolutePosition, w.AbsoluteSize end
+    end)
+    if ok and pos and size and size.X > 10 and size.Y > 10 then return pos, size end
+    local cam = workspace.CurrentCamera
+    if not cam then return nil end
+    local vs = cam.ViewportSize   -- the usual chat area: top left, 40% wide, 25% tall
+    return Vector2.new(0, 0), Vector2.new(vs.X * 0.4, vs.Y * 0.25 + 36)
+end
+function DHFB.Yield()
+    if not (FBFrame and FBFrame.Parent) or FBFrame:GetAttribute("DHMoved") then return end
+    local cp, cs = DHFB.ChatRect()
+    local gp = ScreenGui.AbsolutePosition
+    local gs = ScreenGui.AbsoluteSize
+    local hp = Vector2.new(gp.X + DHFB.Home.X.Scale * gs.X + DHFB.Home.X.Offset, gp.Y + DHFB.Home.Y.Scale * gs.Y + DHFB.Home.Y.Offset)
+    local fs = FBFrame.AbsoluteSize
+    local over = cp ~= nil and hp.X < cp.X + cs.X and hp.X + fs.X > cp.X and hp.Y < cp.Y + cs.Y and hp.Y + fs.Y > cp.Y
+    local want = DHFB.Home
+    if over then want = UDim2.new(DHFB.Home.X.Scale, DHFB.Home.X.Offset, 0, math.max(DHFB.Home.Y.Offset, cp.Y + cs.Y - gp.Y + 6)) end
+    if FBFrame.Position ~= want then FBFrame.Position = want DHBoot.Clamp(FBFrame) end
+end
+-- (3.1 revision: the button no longer gives way to the chat. It jumped while loading, so the loop is gone and it stays at its own place)
 
 loadingHalted = false
 errorPopupThread = nil
@@ -991,6 +1022,7 @@ function DHSub.Skin(b, z)
     DHSub.Done[b] = true
     local cr = b:FindFirstChildOfClass("UICorner") or Instance.new("UICorner", b)
     cr.CornerRadius = UDim.new(0, 10)
+    pcall(function() b.AutoButtonColor = false b.Selectable = false end)
     b.Font = Enum.Font.GothamBold
     b.TextSize = 12
     DHFrame.Stroke(b, 1)
@@ -1021,6 +1053,43 @@ function DHSub.Strip(page, z)
     f.ZIndex = z or 2
     return f
 end
+-- 3.1 DHSub.Row: builds the whole row of sub-tab buttons (equal width, same height, same gap, the shared skin).
+-- labels = {"Info", "DaffzHub", ...}; o = {pos, size, z}. Returns the row and the list of buttons (the caller connects the clicks).
+function DHSub.Row(parent, labels, o)
+    o = o or {}
+    local bar = Instance.new("Frame", parent)
+    bar.Name = o.name or "SubRow"
+    bar.BackgroundTransparency = 1
+    bar.Size = o.size or UDim2.new(1, -16, 0, 28)
+    bar.Position = o.pos or UDim2.new(0, 8, 0, 5)
+    bar.ZIndex = o.z or 4
+    local rpad = Instance.new("UIPadding", bar)
+    rpad.PaddingTop = UDim.new(0, 3)
+    rpad.PaddingLeft = UDim.new(0, 3)
+    rpad.PaddingRight = UDim.new(0, 3)
+    local lay = Instance.new("UIListLayout", bar)
+    lay.FillDirection = Enum.FillDirection.Horizontal
+    lay.Padding = UDim.new(0, 6)
+    lay.SortOrder = Enum.SortOrder.LayoutOrder
+    local n = math.max(#labels, 1)
+    local btns = {}
+    for i, t in ipairs(labels) do
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(1 / n, -6 * (n - 1) / n, 0, 26)
+        b.LayoutOrder = i
+        b.Text = t
+        b.TextColor3 = Color3.new(1, 1, 1)
+        b.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+        b.AutoButtonColor = false
+        b.BorderSizePixel = 0
+        b.ZIndex = o.z or 4
+        b.Parent = bar
+        DHSub.Skin(b, o.z or 4)
+        btns[i] = b
+    end
+    return bar, btns
+end
+
 -- bar = the row (Frame / ScrollingFrame) that holds the sub-tab buttons
 function DHSub.Bar(page, bar, noWatch)
     if not DHSub.Strips[page] then DHSub.Strips[page] = DHSub.Strip(page, 2) end
@@ -1406,15 +1475,31 @@ end
 -- Dropdown: one button that opens a floating list on top of everything (not cut off by scrolling).
 -- o: parent, pos, size, color (button), options (list, or a function that returns one), value, placeholder, colors (name -> dot color),
 --    onPick(name). Returns D with Button, Set(name, silent), Get(), Close(). Only one list is open at a time.
+-- 3.1: Card is needed by Mods and Info sub-tabs, which are built before the later copy of this function
+function DHUI.Card(parent, size, order)
+    local f = Instance.new("Frame")
+    f.Size = size or UDim2.new(1, 0, 0, 52)
+    f.LayoutOrder = order or 0
+    f.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    f.BorderSizePixel = 0
+    Instance.new("UICorner", f).CornerRadius = UDim.new(0, 10)
+    local st = Instance.new("UIStroke", f)
+    st.Thickness = 1
+    st.Color = Color3.fromRGB(55, 55, 55)
+    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    f.Parent = parent
+    return f
+end
+
 function DHUI.Dropdown(o)
     local D = {}
     local cur = o.value
     local btn = Instance.new("TextButton")
     btn.Size = o.size or UDim2.new(0, 110, 0, 28)
     btn.Position = o.pos or UDim2.new(0, 0, 0, 0)
-    btn.BackgroundColor3 = o.color or Color3.fromRGB(60, 60, 60)
+    btn.BackgroundColor3 = Color3.fromRGB(35, 160, 90)   -- 3.1: one look for every dropdown (single and multi)
     btn.BorderSizePixel = 0
-    btn.AutoButtonColor = true
+    btn.AutoButtonColor = false
     btn.Text = ""
     btn.ClipsDescendants = true
     Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
@@ -1449,6 +1534,15 @@ function DHUI.Dropdown(o)
         txt.Position = UDim2.new(0, c and 24 or 10, 0, 0)
         txt.Size = UDim2.new(1, c and -46 or -32, 1, 0)
         txt.Text = (cur ~= nil and cur ~= "") and tostring(cur) or (o.placeholder or "Select")
+        if o.multi then
+            -- Dropdown Multi: the button shows how many are chosen (o.values[name] = true/false)
+            local n, tot = 0, 0
+            for _, nm in ipairs(type(o.options) == "table" and o.options or {}) do
+                tot = tot + 1
+                if o.values and o.values[nm] then n = n + 1 end
+            end
+            txt.Text = o.summary and tostring(o.summary(o.values, n, tot)) or (n .. " / " .. tot .. " on")
+        end
     end
     show()
 
@@ -1514,7 +1608,7 @@ function DHUI.Dropdown(o)
             it.BorderSizePixel = 0
             it.AutoButtonColor = true
             it.BackgroundColor3 = Color3.fromRGB(35, 160, 90)
-            it.BackgroundTransparency = (name == cur) and 0 or 1
+            it.BackgroundTransparency = (o.multi and o.values and o.values[name] or (not o.multi and name == cur)) and 0 or 1
             it.Text = ""
             it.ZIndex = 902
             Instance.new("UICorner", it).CornerRadius = UDim.new(0, 5)
@@ -1539,7 +1633,30 @@ function DHUI.Dropdown(o)
             t.TextTruncate = Enum.TextTruncate.AtEnd
             t.Text = tostring(name)
             t.ZIndex = 903
+            local ck
+            if o.multi then
+                ck = Instance.new("TextLabel", it)
+                ck.BackgroundTransparency = 1
+                ck.Size = UDim2.new(0, 22, 1, 0)
+                ck.Position = UDim2.new(1, -24, 0, 0)
+                ck.Font = Enum.Font.GothamBold
+                ck.TextSize = 14
+                ck.TextColor3 = Color3.new(1, 1, 1)
+                ck.Text = (o.values and o.values[name]) and "✓" or ""
+                ck.ZIndex = 903
+                t.Size = UDim2.new(1, -34, 1, 0)
+            end
             it.MouseButton1Click:Connect(function()
+                if o.multi then
+                    -- stays open: each tap switches one choice on or off
+                    o.values = o.values or {}
+                    o.values[name] = not o.values[name]
+                    ck.Text = o.values[name] and "✓" or ""
+                    it.BackgroundTransparency = o.values[name] and 0 or 1
+                    show()
+                    if o.onToggle then pcall(o.onToggle, name, o.values[name]) end
+                    return
+                end
                 cur = name
                 show()
                 close()
@@ -4450,7 +4567,10 @@ function DHFail.Req(req, tbl)
         return true, {StatusCode = 503, Body = '{"error":"Server features are paused for a while. Everything else in DaffzHub keeps working.","serverOff":true}'}
     end
     -- every player sticks to one of the main servers (picked at random once), the others are the backup
-    if not DHFail.Pref then DHFail.Pref = math.random(1, DHFail.Prims) end
+    if not DHFail.Pref then
+        -- 3.1: 70% of the players start on Vercel, 30% on Cloudflare (Cloudflare has a daily limit); the other one is always the backup
+        DHFail.Pref = (DHFail.Prims >= 2 and math.random() >= 0.7) and 2 or 1
+    end
     local first = DHFail.Pref
     if DHFail.Use ~= 0 and os.time() - DHFail.SwitchedAt < DHFail.Wait then first = DHFail.Use end
     local order = {first}
@@ -4649,7 +4769,7 @@ function DHDet.Set(on)
     task.spawn(function()
         while DHDet.Tok == my and DHDet.On and ScreenGui and ScreenGui.Parent do
             pcall(DHDet.Ping)
-            task.wait(60)
+            task.wait(120)   -- 3.1: every 2 minutes (was 1)
         end
     end)
 end
@@ -5314,7 +5434,7 @@ task.spawn(function()
     task.wait(3)
     while ScreenGui and ScreenGui.Parent do
         pcall(DHStats.Ping)
-        task.wait(60)
+        task.wait(300)   -- 3.1: every 5 minutes (was 1)
     end
 end)
 
@@ -5991,6 +6111,7 @@ MusicScroll.BackgroundTransparency = 1
 MusicScroll.ScrollBarThickness = 1
 MusicScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 MusicScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+do local mp = Instance.new("UIPadding", MusicScroll) mp.PaddingLeft = UDim.new(0, 4) mp.PaddingRight = UDim.new(0, 4) mp.PaddingTop = UDim.new(0, 3) mp.PaddingBottom = UDim.new(0, 6) end
 
 -- Header
 MusicHeader = Instance.new("TextLabel", MusicScroll)
@@ -8388,7 +8509,7 @@ SpectateHUD.Visible = false
 SpectateHUD.ZIndex = 20
 Instance.new("UICorner", SpectateHUD).CornerRadius = UDim.new(0, 10)
 local SpectateHUDStroke = Instance.new("UIStroke", SpectateHUD)
-SpectateHUDStroke.Color = Color3.new(1,1,1)
+SpectateHUDStroke.Color = Color3.fromRGB(35, 160, 90)
 SpectateHUDStroke.Thickness = 1.5
 SpectateHUDStroke.Transparency = 0.2
 
@@ -8404,7 +8525,7 @@ HUDLeft.TextColor3 = Color3.new(1,1,1)
 HUDLeft.ZIndex = 21
 Instance.new("UICorner", HUDLeft).CornerRadius = UDim.new(0, 8)
 local HUDLeftStroke = Instance.new("UIStroke", HUDLeft)
-HUDLeftStroke.Color = Color3.new(1,1,1)
+HUDLeftStroke.Color = Color3.fromRGB(35, 160, 90)
 HUDLeftStroke.Thickness = 1
 HUDLeftStroke.Transparency = 0.5
 
@@ -8416,7 +8537,7 @@ HUDCenter.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
 HUDCenter.ZIndex = 21
 Instance.new("UICorner", HUDCenter).CornerRadius = UDim.new(0, 8)
 local HUDCenterStroke = Instance.new("UIStroke", HUDCenter)
-HUDCenterStroke.Color = Color3.new(1,1,1)
+HUDCenterStroke.Color = Color3.fromRGB(35, 160, 90)
 HUDCenterStroke.Thickness = 1
 HUDCenterStroke.Transparency = 0.5
 
@@ -8456,7 +8577,7 @@ HUDRight.TextColor3 = Color3.new(1,1,1)
 HUDRight.ZIndex = 21
 Instance.new("UICorner", HUDRight).CornerRadius = UDim.new(0, 8)
 local HUDRightStroke = Instance.new("UIStroke", HUDRight)
-HUDRightStroke.Color = Color3.new(1,1,1)
+HUDRightStroke.Color = Color3.fromRGB(35, 160, 90)
 HUDRightStroke.Thickness = 1
 HUDRightStroke.Transparency = 0.5
 
@@ -8570,12 +8691,13 @@ end
 
 -- Fungsi spektate player
 function DoSpectate(target)
-    if not target or not target.Character then
-        -- Tunggu character load dulu
+    if not target or not target.Character or not target.Character:FindFirstChild("HumanoidRootPart") then
+        -- 3.1: far away (big map) the player is not loaded yet. Say so, wait up to 12 seconds, then go on or tell it did not work
         task.spawn(function()
-            local char = target.Character or target.CharacterAdded:Wait()
-            char:WaitForChild("HumanoidRootPart", 5)
-            DoSpectate(target)
+            local r = target and DH3.FindPlayer(target, 14, false)
+            if r and target.Character and target.Character:FindFirstChild("HumanoidRootPart") then
+                DoSpectate(target)
+            end
         end)
         return
     end
@@ -8720,8 +8842,16 @@ end)
 
 HUDTeleport.MouseButton1Click:Connect(function()
     local target = CurrentSpectateTarget
-    if target and target.Character then
+    if target then
         ShowConfirmPopup("Teleport to " .. target.Name .. "?", Color3.fromRGB(140, 60, 200), function()
+            if not DH3.PlayerRoot(target) then
+                task.spawn(function()
+                    local r = DH3.FindPlayer(target, 14, true)
+                    local _, _, me = DH3.Char()
+                    if r and me then pcall(function() me.CFrame = r.CFrame + Vector3.new(0, 3, 0) end) end
+                end)
+                return
+            end
             local targetChar = target.Character
             local targetRoot = targetChar:FindFirstChild("HumanoidRootPart") or 
                               targetChar:FindFirstChild("Torso") or
@@ -8735,6 +8865,9 @@ HUDTeleport.MouseButton1Click:Connect(function()
                                   Player.Character:FindFirstChildOfClass("BasePart")
 
                 if playerRoot then
+                    pcall(function()
+                        if (playerRoot.Position - targetRoot.Position).Magnitude > 250 and DH3 and DH3.Say then DH3.Say("Far away, loading the area...") end
+                    end)
                     pcall(function()
                         if workspace:GetAttribute("StreamingEnabled") ~= false then
                             Player:RequestStreamAroundAsync(targetRoot.Position, 5)
@@ -8789,8 +8922,18 @@ end)
 end
 
 TeleportBtn.MouseButton1Click:Connect(function()
-    if SelectedTeleportPlayer and SelectedTeleportPlayer.Character then
+    if SelectedTeleportPlayer then
         ShowConfirmPopup("Teleport To " .. SelectedTeleportPlayer.Name .. "?", Color3.fromRGB(35, 160, 90), function()
+            if not DH3.PlayerRoot(SelectedTeleportPlayer) then
+                -- far away: not loaded on your side. Go to the last seen place and look again
+                local pl = SelectedTeleportPlayer
+                task.spawn(function()
+                    local r = DH3.FindPlayer(pl, 14, true)
+                    local _, _, me = DH3.Char()
+                    if r and me then pcall(function() me.CFrame = r.CFrame + Vector3.new(0, 3, 0) end) end
+                end)
+                return
+            end
             local targetChar = SelectedTeleportPlayer.Character
             local targetRoot = targetChar:FindFirstChild("HumanoidRootPart") or 
                               targetChar:FindFirstChild("Torso") or
@@ -8805,6 +8948,9 @@ TeleportBtn.MouseButton1Click:Connect(function()
 
                 if playerRoot then
                     -- Maksa area target di-load dulu (penting buat StreamingEnabled + jarak jauh)
+                    pcall(function()
+                        if (playerRoot.Position - targetRoot.Position).Magnitude > 250 and DH3 and DH3.Say then DH3.Say("Far away, loading the area...") end
+                    end)
                     pcall(function()
                         if workspace:GetAttribute("StreamingEnabled") ~= false then
                             Player:RequestStreamAroundAsync(targetRoot.Position, 5)
@@ -9771,7 +9917,18 @@ function DHFP.Step()
     local troot = tchar and (tchar:FindFirstChild("HumanoidRootPart") or tchar.PrimaryPart)
     local char = Player.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
-    if not (troot and root) then return end
+    if not (troot and root) then
+        -- the target is far (not loaded): go to the last seen place and look again (every few seconds)
+        if root and tp and not DHFP.Finding and os.clock() - (DHFP.LastFind or 0) > 3 then
+            DHFP.Finding = true
+            DHFP.LastFind = os.clock()
+            task.spawn(function()
+                pcall(DH3.FindPlayer, tp, 14, true)
+                DHFP.Finding = false
+            end)
+        end
+        return
+    end
 
     -- our own parts must not collide with theirs
     if DHFP.PartsChar ~= char then
@@ -10968,7 +11125,7 @@ local function enableFreecam()
     fcPanel.Active = true
     Instance.new("UICorner", fcPanel).CornerRadius = UDim.new(0, 10)
     local fcPanelStroke = Instance.new("UIStroke", fcPanel)
-    fcPanelStroke.Color = Color3.fromRGB(255,255,255)
+    fcPanelStroke.Color = Color3.fromRGB(35, 160, 90)
     fcPanelStroke.Thickness = 1.5
     fcPanelStroke.Transparency = 0.2
 
@@ -11563,7 +11720,7 @@ local function ViewWaypoint(cframe)
         Instance.new("UICorner", ControlPanel).CornerRadius = UDim.new(0, 10)
         
         local ControlStroke = Instance.new("UIStroke", ControlPanel)
-        ControlStroke.Color = Color3.fromRGB(255, 255, 255)
+        ControlStroke.Color = Color3.fromRGB(35, 160, 90)
         ControlStroke.Thickness = 1.5
         ControlStroke.Transparency = 0.2
         
@@ -13255,8 +13412,13 @@ function DHRepTabs.Build()
     LegendFrame.Size = UDim2.new(1, 0, 0, 70)
     LegendFrame.LayoutOrder = 1
     local bar = Instance.new("ScrollingFrame", ReportContent)
-    bar.Size = UDim2.new(1, -20, 0, 30)
-    bar.Position = UDim2.new(0, 10, 0, 42)
+    bar.Size = UDim2.new(1, -16, 0, 32)
+    bar.Position = UDim2.new(0, 8, 0, 42)
+    bar.ClipsDescendants = true
+    local bpad = Instance.new("UIPadding", bar)
+    bpad.PaddingTop = UDim.new(0, 3)
+    bpad.PaddingLeft = UDim.new(0, 3)
+    bpad.PaddingRight = UDim.new(0, 3)
     bar.BackgroundTransparency = 1
     bar.BorderSizePixel = 0
     bar.ScrollBarThickness = 0
@@ -13265,12 +13427,12 @@ function DHRepTabs.Build()
     bar.ScrollingDirection = Enum.ScrollingDirection.X
     local bl = Instance.new("UIListLayout", bar)
     bl.FillDirection = Enum.FillDirection.Horizontal
-    bl.Padding = UDim.new(0, 5)
+    bl.Padding = UDim.new(0, 6)
     bl.SortOrder = Enum.SortOrder.LayoutOrder
     DHRepTabs.Btns = {}
     local function add(key, text, order)
         local b = Instance.new("TextButton", bar)
-        b.Size = UDim2.new(0, 0, 1, 0)
+        b.Size = UDim2.new(0, 0, 0, 26)
         b.AutomaticSize = Enum.AutomaticSize.X
         b.LayoutOrder = order
         b.BackgroundColor3 = Color3.fromRGB(32, 32, 32)
@@ -13280,9 +13442,9 @@ function DHRepTabs.Build()
         b.TextColor3 = Color3.new(1, 1, 1)
         b.Text = text
         b.AutoButtonColor = false
-        Instance.new("UICorner", b).CornerRadius = UDim.new(1, 0)
-        local pd = Instance.new("UIPadding", b)
-        pd.PaddingLeft, pd.PaddingRight = UDim.new(0, 12), UDim.new(0, 12)
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+        local rpd = Instance.new("UIPadding", b)
+        rpd.PaddingLeft, rpd.PaddingRight = UDim.new(0, 12), UDim.new(0, 12)
         b.MouseButton1Click:Connect(function() DHRepTabs.Cur = key DHRepTabs.Apply() ReportScroll.CanvasPosition = Vector2.new(0, 0) end)
         DHRepTabs.Btns[key] = b
     end
@@ -13291,6 +13453,7 @@ function DHRepTabs.Build()
         local nm = string.sub(sec.category, 1, 1) .. string.lower(string.sub(sec.category, 2))
         add(string.lower(sec.category), nm, i)
     end
+    pcall(DHSub.Bar, ReportContent, bar)   -- 3.1: the same sub-tab look as the other tabs (this row slides sideways, many sub-tabs)
     SearchBox.Position = UDim2.new(0, 10, 0, 80)
     ReportScroll.Position = UDim2.new(0, 8, 0, 118)
     ReportScroll.Size = UDim2.new(1, -15, 1, -118)
@@ -21293,8 +21456,8 @@ function BuildESP()
                     colors = {Cyan = Color3.fromRGB(0, 229, 255), Green = Color3.fromRGB(46, 204, 64),
                         Amber = Color3.fromRGB(255, 176, 0), White = Color3.new(1, 1, 1)}
                 end
-                local dd = DHUI.Dropdown({parent = row, size = UDim2.new(0, 130, 0, 30), pos = UDim2.new(1, -140, 0.5, -15),
-                    color = Color3.fromRGB(60, 60, 60), options = options, value = default, colors = colors,
+                local dd = DHUI.Dropdown({parent = row, size = UDim2.new(0, 110, 0, 28), pos = UDim2.new(1, -120, 0.5, -14),
+                    color = Color3.fromRGB(35, 160, 90), options = options, value = default, colors = colors,
                     onPick = function(name) if callback then callback(name) end end})
                 return {
                     Set = function(name, silent)
@@ -27319,9 +27482,9 @@ function DHMsg.Start()
         while MsgContent and MsgContent.Parent do
             pcall(DHMsg.Pull)
             local okv, vis = pcall(function() return MsgContent.Visible end)
-            local gap = (okv and vis) and 3 or 8
+            local gap = (okv and vis) and 5 or 15   -- 3.1: slower (was 3 s / 8 s) to save server requests
             if vis then DHMsg.Active = math.max(DHMsg.Active or 0, os.clock() - 100) end
-            if os.clock() - (DHMsg.Active or 0) > 120 then gap = gap * 2 end
+            if os.clock() - (DHMsg.Active or 0) > 120 then gap = gap * 3 end
             task.wait(gap)
         end
         DHMsg.Looping = false
@@ -31684,6 +31847,35 @@ function DHMods.AddCycle(name, desc, options, start, fn)
     pcall(fn, options[first])
 end
 
+-- one row with a Dropdown Multi: tick as many choices as you want (saves space). onToggle(key, on)
+function DHMods.AddMulti(name, desc, options, values, onToggle, summary)
+    DHMods.N = DHMods.N + 1
+    if DHMods.Note then DHMods.Note.Visible = false end
+    local row = DHUI.Card(DHMods.Scroll, UDim2.new(1, 0, 0, 52), DHMods.N)
+    local nm = Instance.new("TextLabel", row)
+    nm.Size = UDim2.new(1, -140, 0, 18)
+    nm.Position = UDim2.new(0, 10, 0, 7)
+    nm.BackgroundTransparency = 1
+    nm.Text = name
+    nm.Font = Enum.Font.GothamBold
+    nm.TextSize = 13
+    nm.TextColor3 = Color3.new(1, 1, 1)
+    nm.TextXAlignment = Enum.TextXAlignment.Left
+    local ds = Instance.new("TextLabel", row)
+    ds.Size = UDim2.new(1, -140, 0, 18)
+    ds.Position = UDim2.new(0, 10, 0, 27)
+    ds.BackgroundTransparency = 1
+    ds.Text = desc
+    ds.Font = Enum.Font.Gotham
+    ds.TextSize = 10
+    ds.TextColor3 = Color3.fromRGB(150, 150, 150)
+    ds.TextXAlignment = Enum.TextXAlignment.Left
+    ds.TextTruncate = Enum.TextTruncate.AtEnd
+    return DHUI.Dropdown({parent = row, size = UDim2.new(0, 110, 0, 28), pos = UDim2.new(1, -120, 0.5, -14),
+        color = Color3.fromRGB(35, 160, 90), options = options, value = "", multi = true, values = values,
+        summary = summary, onToggle = onToggle})
+end
+
 -- ---------- Float: an invisible pad under your feet, so your normal animations keep playing ----------
 function DHMods.FloatSet(on)
     if DHMods.FloatConn then
@@ -32536,22 +32728,15 @@ function BuildModsPart3()
     if not DHMods.Scroll then return end
     DHMods.Header("SURVIVAL")
     DHMods.GodApi = DHMods.AddToggle("God Mode", "Health lock, no death, touch and laser immunity (this device only)", DHMods.GodSet)
-    DHMods.AddCycle("God: No death", "Blocks the Dead state and brings you back when you die", {"ON", "OFF"}, 1, function(v)
-        DHGod.Cfg.nodeath = (v == "ON")
-        DHGod.Refresh()
-    end)
-    DHMods.AddCycle("God: Touch immunity", "Your parts ignore touch (kill bricks, lasers). Also stops pads and coins", {"ON", "OFF"}, 1, function(v)
-        DHGod.Cfg.touch = (v == "ON")
-        DHGod.Refresh()
-    end)
-    DHMods.AddCycle("God: Laser (ray) immunity", "Raycast lasers pass through you", {"ON", "OFF"}, 1, function(v)
-        DHGod.Cfg.ray = (v == "ON")
-        DHGod.Refresh()
-    end)
-    DHMods.AddCycle("God: Kill parts", "Parts named kill, lava, laser, spike... stop reacting to touch", {"ON", "OFF"}, 1, function(v)
-        DHGod.Cfg.kill = (v == "ON")
-        DHGod.Refresh()
-    end)
+    DHGod.Vals = {["No death"] = true, ["Touch immunity"] = true, ["Laser immunity"] = true, ["Kill parts off"] = true}
+    DHGod.Keys = {["No death"] = "nodeath", ["Touch immunity"] = "touch", ["Laser immunity"] = "ray", ["Kill parts off"] = "kill"}
+    DHMods.AddMulti("God Mode options", "Tick what God Mode does: no death, touch, laser, kill parts",
+        {"No death", "Touch immunity", "Laser immunity", "Kill parts off"}, DHGod.Vals,
+        function(name, on)
+            DHGod.Cfg[DHGod.Keys[name]] = on
+            DHGod.Refresh()
+        end,
+        function(v, n, tot) return n .. " of " .. tot .. " on" end)
     DHMods.Header("VISION")
     DHMods.AddToggle("Xray Vision", "See through walls and objects around you", DHMods.XrayToggle)
     DHMods.AddSlider("Xray Transparency", 0.1, 0.9, 0.6, 0.05, "%.2f", function(v) DHMods.XrayVal = v end)
@@ -32901,7 +33086,7 @@ function DHMods.HitStep()
     for _, pl in ipairs(Players:GetPlayers()) do
         local ch = pl.Character
         local root = ch and ch:FindFirstChild("HumanoidRootPart")
-        if root and pl ~= Player then
+        if root and pl ~= Player then pcall(function()
             local hum = ch:FindFirstChildOfClass("Humanoid")
             local skip = (not hum) or hum.Health <= 0 or DHMods.HitTeamSkip(pl)
             if skip then
@@ -32944,7 +33129,7 @@ function DHMods.HitStep()
                     p.CanCollide = false
                 end
             end
-        end
+        end) end
     end
 end
 
@@ -32964,6 +33149,12 @@ function DHMods.HitSet(on)
         end
     end)
 end
+
+pcall(function()
+    Players.PlayerAdded:Connect(function(pl) pl.CharacterAdded:Connect(function() if DHMods.Hit.On then task.wait(0.6) pcall(DHMods.HitStep) end end) end)
+    for _, pl in ipairs(Players:GetPlayers()) do pl.CharacterAdded:Connect(function() if DHMods.Hit.On then task.wait(0.6) pcall(DHMods.HitStep) end end) end
+    Player.CharacterAdded:Connect(function() if DHMods.Hit.On then task.wait(1) pcall(DHMods.HitSet, true) end end)
+end)
 
 -- Target Team: when one team is picked, every player outside that team is skipped
 function DHMods.AbTeamSkip(pl)
@@ -32986,7 +33177,7 @@ function DHMods.AbTarget(free)
         local skip = (pl == Player) or (not ch) or (ab.Team and pl.Team ~= nil and pl.Team == Player.Team) or DHMods.AbTeamSkip(pl)
         if not skip then
             local hum = ch:FindFirstChildOfClass("Humanoid")
-            if hum and DHMods.AbAlive(ch, hum) then
+            if (hum and DHMods.AbAlive(ch, hum)) or ((not hum) and ch:FindFirstChild("Head") and ch:FindFirstChild("HumanoidRootPart")) then
                 for _, part in ipairs(DHMods.AbParts(ch)) do
                     local sp, onScreen = cam:WorldToViewportPoint(part.Position)
                     local seen = onScreen and sp.Z > 0
@@ -33035,6 +33226,10 @@ function DHMods.AbStep(dt)
     if ab.Hold and not ab.Held then return end
     if DHX and DHX.GunOnly and not DHX.HoldingGun() then return end
     local t = DHMods.AbTarget()
+    if DHMods.AbCircle then
+        local cs = DHMods.AbCircle:FindFirstChildOfClass("UIStroke")
+        if cs then cs.Color = t and Color3.fromRGB(80, 255, 120) or Color3.fromRGB(255, 255, 255) end
+    end
     if not t then return end
     local a = math.clamp(1 - ab.Smooth / 100, 0.03, 1)
     a = 1 - (1 - a) ^ (math.min(dt, 0.1) * 60)
@@ -33099,7 +33294,7 @@ function DHMods.AbSet(on)
     st.Transparency = 0.3
     DHMods.AbCircle = c
 
-    RunService:BindToRenderStep("DHAimbot", Enum.RenderPriority.Camera.Value + 1, function(dt)
+    RunService:BindToRenderStep("DHAimbot", Enum.RenderPriority.Last.Value, function(dt)
         pcall(DHMods.AbStep, dt)
     end)
 
@@ -34165,11 +34360,97 @@ function DH3.NpcList()
 end
 function DH3.NpcPick(quiet)
     local list = DH3.NpcList()
-    if #list == 0 then if not quiet then DH3.Say("No NPC found in this map") end return nil end
+    if #list == 0 then if not quiet and not DH3.Npc.Pos then DH3.Say("No NPC found in this map") end return nil end
+    local pick = list[1]
     if DH3.Npc.Mdl and DH3.Npc.Mdl.Parent then
-        for _, e in ipairs(list) do if e.mdl == DH3.Npc.Mdl then return e end end
+        for _, e in ipairs(list) do if e.mdl == DH3.Npc.Mdl then pick = e break end end
     end
-    return list[1]
+    DH3.Npc.Name = pick.mdl.Name
+    DH3.Npc.Pos = pick.root.Position
+    return pick
+end
+-- Far players: with a big map the other player is not loaded on your side, so their place is unknown.
+-- The hub remembers where it saw each player last (once a second). Teleport / Spectate / Follow go to that place, wait for the map to load, and look again.
+DH3.Seen = {}
+function DH3.PlayerRoot(pl)
+    if not pl then return nil end
+    local function rootOf(ch)
+        return ch and (ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChild("Torso") or ch:FindFirstChild("UpperTorso") or ch.PrimaryPart) or nil
+    end
+    local r = rootOf(pl.Character)
+    if r then return r end
+    -- some maps do not set Player.Character on your side: look for the model by name, or use the model the camera is on
+    local m = workspace:FindFirstChild(pl.Name)
+    if m and m:IsA("Model") then r = rootOf(m) if r then return r end end
+    pcall(function()
+        if CurrentSpectateTarget == pl then
+            local cs = workspace.CurrentCamera and workspace.CurrentCamera.CameraSubject
+            local mm = cs and cs:IsA("Humanoid") and cs.Parent
+            r = rootOf(mm)
+        end
+    end)
+    return r
+end
+task.spawn(function()
+    local Pl = game:GetService("Players")
+    while task.wait(1) do
+        pcall(function()
+            for _, pl in ipairs(Pl:GetPlayers()) do
+                if pl ~= Pl.LocalPlayer then
+                    local r = DH3.PlayerRoot(pl)
+                    if r then DH3.Seen[pl.UserId] = r.Position end
+                end
+            end
+        end)
+    end
+end)
+-- returns the player's root part, or nil. Call it from a task: it waits. hop = also move YOUR character to the last seen place to force the map to load
+function DH3.FindPlayer(pl, secs, hop)
+    local r = DH3.PlayerRoot(pl)
+    if r then return r end
+    local pos = DH3.Seen[pl.UserId]
+    if not pos then
+        DH3.Say("Cannot find that player: you never saw them, so their place is unknown")
+        return nil
+    end
+    DH3.Say("Far away, loading the area...")
+    local LP = game:GetService("Players").LocalPlayer
+    task.spawn(function() pcall(function() LP:RequestStreamAroundAsync(pos, 5) end) end)
+    local t0, hopped = os.clock(), false
+    while os.clock() - t0 < (secs or 12) do
+        r = DH3.PlayerRoot(pl)
+        if r then return r end
+        if hop and not hopped and os.clock() - t0 > 2.5 then
+            hopped = true
+            local _, _, me = DH3.Char()
+            if me then pcall(function() me.CFrame = CFrame.new(pos + Vector3.new(0, 5, 0)) end) end
+            task.spawn(function() pcall(function() LP:RequestStreamAroundAsync(pos, 5) end) end)
+        end
+        task.wait(0.3)
+    end
+    DH3.Say("Could not find that player. They moved since you last saw them")
+    return nil
+end
+-- the NPC is far and the map around it is not loaded: ask Roblox to load that place, then wait (call it from a task, it waits)
+function DH3.NpcWait(secs, hop)
+    local nm, pos = DH3.Npc.Name, DH3.Npc.Pos
+    if not (nm and pos) then return nil end
+    DH3.Say("Far away, loading the NPC...")
+    pcall(function() game:GetService("Players").LocalPlayer:RequestStreamAroundAsync(pos) end)
+    local t0, hopped = os.clock(), false
+    while os.clock() - t0 < (secs or 12) do
+        for _, e in ipairs(DH3.NpcList()) do
+            if e.mdl.Name == nm then DH3.Npc.Mdl = e.mdl return e end
+        end
+        if hop and not hopped and os.clock() - t0 > 2.5 then
+            hopped = true
+            local _, _, me = DH3.Char()
+            if me then pcall(function() me.CFrame = CFrame.new(pos + Vector3.new(0, 5, 0)) end) end
+            task.spawn(function() pcall(function() game:GetService("Players").LocalPlayer:RequestStreamAroundAsync(pos, 5) end) end)
+        end
+        task.wait(0.4)
+    end
+    return nil
 end
 DH3.Npc.Follow = false
 function DH3.NpcFollowSet(on)
@@ -34178,6 +34459,7 @@ function DH3.NpcFollowSet(on)
     task.spawn(function()
         while DH3.Npc.Follow do
             local e = DH3.NpcPick(true)
+            if not e and DH3.Npc.Pos then e = DH3.NpcWait(12, true) end
             if not e then
                 DH3.Say("No NPC found, Follow turned OFF")
                 DH3.Npc.Follow = false
@@ -34208,22 +34490,29 @@ end
 function DH3.RecSet(on)
     local W = DH3.Walk
     W.Recording = on
-    if not on then return end
-    W.Rec = {}
+    if not on then W.RecPaused = false return end
+    -- 3.1 ADD: keep the old recording and go on after its last point (walk back to the END dot first)
+    local app = (W.Append == true) and #(W.Rec or {}) > 1
+    W.Append = false
+    if not app then W.Rec = {} W.Marks = {} end
+    W.RecPaused = false
+    W.PauseAcc = 0
     W.PendEm = nil
     local jumpAsked = false
     local jrConn = DHX.UIS.JumpRequest:Connect(function() jumpAsked = true end)
     local t0 = os.clock()
-    W.Fr = {}
+    if app then t0 = os.clock() - (W.Rec[#W.Rec].t or 0) - 0.1 end
+    if not app then W.Fr = {} end
+    pcall(DHX.LiveRopeStart, app)
     if W.Exact then
         -- Exact mode: every frame is kept (position + rotation, speed, spin), like a TAS recorder
         local frConn
         frConn = game:GetService("RunService").Heartbeat:Connect(function()
             if not W.Recording then frConn:Disconnect() return end
             local _, hum, root = DH3.Char()
-            if root and hum and #W.Fr < 150000 then
+            if root and hum and #W.Fr < 150000 and not W.RecPaused then
                 local st = hum:GetState()
-                W.Fr[#W.Fr + 1] = {cf = root.CFrame, v = root.AssemblyLinearVelocity, rv = root.AssemblyAngularVelocity, t = os.clock() - t0,
+                W.Fr[#W.Fr + 1] = {cf = root.CFrame, v = root.AssemblyLinearVelocity, rv = root.AssemblyAngularVelocity, t = os.clock() - t0 - (W.PauseAcc or 0),
                     st = (st == Enum.HumanoidStateType.Climbing and "climb") or (st == Enum.HumanoidStateType.Swimming and "swim") or nil}
             end
         end)
@@ -34231,7 +34520,7 @@ function DH3.RecSet(on)
     task.spawn(function()
         while W.Recording do
             local _, hum, root = DH3.Char()
-            if root and hum then
+            if root and hum and not W.RecPaused then
                 -- the CHARACTER is recorded (not your fingers): standing still, falling, trampolines, swimming, climbing
                 local s = hum:GetState()
                 local vy = root.AssemblyLinearVelocity.Y
@@ -34243,14 +34532,13 @@ function DH3.RecSet(on)
                 elseif s == Enum.HumanoidStateType.Climbing then st = "climb"
                 elseif jp or s == Enum.HumanoidStateType.Jumping then st = "jump"
                 elseif s == Enum.HumanoidStateType.Freefall or vy > 22 or vy < -22 then st = "air" end
-                local e = {p = root.Position, t = os.clock() - t0, st = st, j = (st == "jump" or st == "air"), jp = jp, fl = DHMods.FloatPart ~= nil}
+                local e = {p = root.Position, t = os.clock() - t0 - (W.PauseAcc or 0), st = st, j = (st == "jump" or st == "air"), jp = jp, fl = DHMods.FloatPart ~= nil}
                 if W.Face then
                     local lv = root.CFrame.LookVector
                     e.lk = Vector3.new(lv.X, 0, lv.Z)
                 end
                 if W.Emote and W.PendEm then e.em = W.PendEm W.PendEm = nil end
                 W.Rec[#W.Rec + 1] = e
-                if #W.Rec % 40 == 0 and DHX and DHX.WalkDraw then pcall(DHX.WalkDraw) end
                 -- no short limit: every 5 minutes the hub asks "keep recording?" (it can be switched off: Auto Walk Reminder, or ASK in the panel)
                 if #W.Rec % 3000 == 0 and W.Remind ~= false then
                     local mins = math.floor(#W.Rec * 0.1 / 60)
@@ -34261,7 +34549,7 @@ function DH3.RecSet(on)
                         end)
                     end)
                 end
-                if #W.Rec >= 24000 then DH3.Status("AW", "Status: the recording is very long (40 minutes), so it was stopped") W.Recording = false if DH3.RecApi then DH3.RecApi.Set(false) end end
+                if not W.Unlimited and #W.Rec >= 72000 then DH3.Status("AW", "Status: the recording reached 2 hours, so it was stopped (switch on Auto Walk Unlimited to go longer)") W.Recording = false if DH3.RecApi then DH3.RecApi.Set(false) end end
             end
             task.wait(0.1)
         end
@@ -34273,6 +34561,22 @@ end
 
 -- Auto Walk playback: smooth. Every frame the body is steered (Humanoid:Move) toward the next recorded point.
 -- The recorded time is respected (standing still stays standing still), body direction and emotes are replayed.
+-- 3.1: PAUSE while playing: the body is held in place, the recorded time stops, and it goes on from the same point
+function DH3.PauseWait(W)
+    local lost = 0
+    if not (W.Paused and W.Playing) then return 0 end
+    local _, _, root = DH3.Char()
+    if root then pcall(function() root.Anchored = true end) end
+    while W.Paused and W.Playing do
+        local a = os.clock()
+        task.wait(0.1)
+        lost = lost + (os.clock() - a)
+    end
+    local _, _, root2 = DH3.Char()
+    if root2 then pcall(function() root2.Anchored = false end) end
+    return lost
+end
+
 function DH3.WalkRun(W, floatTo)
     local RS = game:GetService("RunService")
     local rec = W.Rec
@@ -34292,11 +34596,29 @@ function DH3.WalkRun(W, floatTo)
     local jumped = {}
     local T0 = os.clock()
     local hum0
+    local st0 = W.StartT or 0
+    W.StartT = 0
+    if st0 > 0 then
+        T0 = os.clock() - st0
+        while idx < n and (rec[idx].t or 0) < st0 do idx = idx + 1 end
+    end
     while W.Playing and idx <= n do
+        T0 = T0 + DH3.PauseWait(W)
+        if W.SeekT then
+            local sk = W.SeekT
+            W.SeekT = nil
+            T0 = os.clock() - sk
+            idx = 2
+            while idx < n and (rec[idx].t or 0) < sk do idx = idx + 1 end
+            lastIdx = 0
+            local _, _, rr = DH3.Char()
+            if rr then pcall(function() rr.CFrame = CFrame.new(rec[idx].p) rr.AssemblyLinearVelocity = Vector3.zero end) end
+        end
         local _, hum, root = DH3.Char()
         if not (hum and root) then return false end
         hum0 = hum
         local clock = os.clock() - T0
+        W.PlayT = clock
         local pt = rec[idx]
         if lastIdx ~= idx then
             lastIdx = idx lastD = math.huge lastProg = os.clock()
@@ -34375,11 +34697,21 @@ function DH3.ExactRun(W)
     local rev = W.Reverse
     local idx = rev and n or 1
     local T0 = os.clock()
+    local st0 = W.StartT or 0
+    W.StartT = 0
+    if st0 > 0 then T0 = os.clock() - st0 / (W.Speed or 1) end
     local pausedAt, startPos
     while W.Playing do
+        T0 = T0 + DH3.PauseWait(W)
+        if W.SeekT then
+            T0 = os.clock() - W.SeekT / (W.Speed or 1)
+            W.SeekT = nil
+            idx = rev and n or 1
+        end
         local _, hum, root = DH3.Char()
         if not (hum and root) then return false end
         local clock = (os.clock() - T0) * (W.Speed or 1)
+        W.PlayT = clock
         if rev then
             while idx > 1 and fr[idx - 1].t >= total - clock do idx = idx - 1 end
             if total - clock <= 0 then break end
@@ -34404,6 +34736,73 @@ function DH3.ExactRun(W)
     return true
 end
 
+-- 3.1 EDIT: cut the end / the start of the recording (for example after you fell), pause, and add more after the end
+function DH3.WLast()
+    local W = DH3.Walk
+    local a = W.Rec and W.Rec[#W.Rec] and W.Rec[#W.Rec].t or 0
+    local b = W.Fr and W.Fr[#W.Fr] and W.Fr[#W.Fr].t or 0
+    return math.max(a, b)
+end
+function DH3.WCut(keepFrom, keepTo)
+    local W = DH3.Walk
+    if W.Recording then DH3.Status("AW", "Status: stop recording first", Color3.fromRGB(255, 160, 80)) return end
+    local r, f = {}, {}
+    for _, e in ipairs(W.Rec or {}) do
+        local t = e.t or 0
+        if t >= keepFrom and t <= keepTo then e.t = t - keepFrom r[#r + 1] = e end
+    end
+    for _, e in ipairs(W.Fr or {}) do
+        local t = e.t or 0
+        if t >= keepFrom and t <= keepTo then e.t = t - keepFrom f[#f + 1] = e end
+    end
+    if #r < 2 then DH3.Status("AW", "Status: that would leave nothing, so nothing was cut", Color3.fromRGB(255, 160, 80)) return end
+    do
+        local nm = {}
+        for _, m in ipairs(W.Marks or {}) do
+            if m.t >= keepFrom and m.t <= keepTo then nm[#nm + 1] = {t = m.t - keepFrom} end
+        end
+        W.Marks = nm
+    end
+    W.Rec, W.Fr = r, f
+    DH3.Status("AW", "Status: cut. " .. #r .. " points left (" .. string.format("%d:%02d", math.floor(#r * 0.1 / 60), math.floor(#r * 0.1) % 60) .. ")")
+    if DHX.WalkDraw then pcall(DHX.WalkDraw) end
+end
+function DH3.WCutTail(sec)
+    DH3.WCut(0, DH3.WLast() - sec)
+end
+-- CUT>: PLAY (or REV), PAUSE where you want, then CUT>: everything from that point to the END of the recording is deleted (for example the fall)
+function DH3.WCutHere()
+    local W = DH3.Walk
+    if not (W.Playing and W.Paused) then DH3.Status("AW", "Status: PLAY or REV, PAUSE at the good point, then CUT>", Color3.fromRGB(255, 160, 80)) return end
+    local t = W.PlayT or 0
+    if W.Reverse then t = DH3.WLast() - t end
+    W.Paused = false
+    pcall(function() DHMods.Reg["Auto Walk Play"].Set(false) end)
+    task.wait(0.3)
+    DH3.WCut(0, math.max(0, t))
+end
+function DH3.WPauseToggle()
+    local W = DH3.Walk
+    if W.Recording then
+        W.RecPaused = not W.RecPaused
+        if W.RecPaused then W.PStart = os.clock() else W.PauseAcc = (W.PauseAcc or 0) + (os.clock() - (W.PStart or os.clock())) end
+        DH3.Status("AW", W.RecPaused and "Status: recording paused" or "Status: recording goes on")
+    elseif W.Playing then
+        W.Paused = not W.Paused
+        DH3.Status("AW", W.Paused and "Status: play paused (CUT> deletes from here to the end)" or "Status: playing again")
+    else
+        DH3.Status("AW", "Status: nothing to pause", Color3.fromRGB(255, 160, 80))
+    end
+end
+function DH3.WAdd()
+    local W = DH3.Walk
+    if W.Recording or W.Playing then DH3.Status("AW", "Status: stop first, then ADD", Color3.fromRGB(255, 160, 80)) return end
+    if #(W.Rec or {}) < 2 then DH3.Status("AW", "Status: nothing recorded yet, use REC", Color3.fromRGB(255, 160, 80)) return end
+    W.Append = true
+    DH3.Status("AW", "Status: adding. Stand at the END dot, it goes on from there")
+    pcall(function() DHMods.Reg["Auto Walk Record"].Set(true) end)
+end
+
 -- Auto Walk panel (bottom of the screen, drag it by the title or the empty parts)
 function DH3.AWBuild()
     local W = DH3.Walk
@@ -34412,8 +34811,8 @@ function DH3.AWBuild()
     local P = Instance.new("Frame")
     P.Name = "DH_AutoWalkPanel"
     P:SetAttribute("DHKeep", true)
-    P.Size = UDim2.new(0, 282, 0, 92)
-    P.Position = UDim2.new(0, math.floor(vs.X / 2 - 141), 0, math.floor(vs.Y - 130))
+    P.Size = UDim2.new(0, 300, 0, 124)
+    P.Position = UDim2.new(0, math.floor(vs.X / 2 - 150), 0, math.floor(vs.Y - 132))
     P.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
     P.BackgroundTransparency = 0.08
     P.BorderSizePixel = 0
@@ -34447,11 +34846,12 @@ function DH3.AWBuild()
     hide.ZIndex = 22
     Instance.new("UICorner", hide).CornerRadius = UDim.new(0, 6)
     hide.MouseButton1Click:Connect(function() pcall(function() DHMods.Reg["Show Auto Walk Panel"].Set(false) end) end)
-    local btns = {}
-    local function mk(key, text, col, row, fn)
+    local btns, optBtns = {}, {}
+    local UIS = game:GetService("UserInputService")
+    local function mk(key, text, x, y, w, fn, opt)
         local b = Instance.new("TextButton", P)
-        b.Size = UDim2.new(0, 42, 0, 28)
-        b.Position = UDim2.new(0, 6 + col * 45, 0, 26 + row * 31)
+        b.Size = UDim2.new(0, w, 0, 28)
+        b.Position = UDim2.new(0, x, 0, y)
         b.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
         b.BorderSizePixel = 0
         b.Text = text
@@ -34461,19 +34861,110 @@ function DH3.AWBuild()
         b.ZIndex = 21
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
         b.MouseButton1Click:Connect(function() pcall(fn) end)
+        if opt then b.Visible = false optBtns[#optBtns + 1] = b end
         btns[key] = b
     end
     local function reg(name, v) pcall(function() DHMods.Reg[name].Set(v) end) end
-    mk("rec", "REC", 0, 0, function() reg("Auto Walk Record", not W.Recording) end)
-    mk("play", "PLAY", 1, 0, function() reg("Auto Walk Play", not W.Playing) end)
-    mk("stop", "STOP", 2, 0, function() reg("Auto Walk Record", false) reg("Auto Walk Play", false) end)
-    mk("loop", "LOOP", 3, 0, function() reg("Auto Walk Loop", not W.Loop) end)
-    mk("rev", "REV", 4, 0, function() reg("Auto Walk Reverse", not W.Reverse) end)
-    mk("face", "FACE", 5, 0, function() reg("Auto Walk Face", not W.Face) end)
-    mk("emote", "EMOTE", 0, 1, function() reg("Auto Walk Emote", not W.Emote) end)
-    mk("exact", "EXACT", 1, 1, function() reg("Auto Walk Exact", not W.Exact) end)
-    mk("ask", "ASK", 3, 1, function() reg("Auto Walk Reminder", not (W.Remind ~= false)) end)
-    mk("clear", "CLEAR", 2, 1, function() W.Rec = {} W.Fr = {} DH3.Status("AW", "Status: cleared") if DHX.WalkDraw then pcall(DHX.WalkDraw) end end)
+    -- row 1: the six main buttons
+    mk("rec", "REC", 6, 24, 44, function() reg("Auto Walk Record", not W.Recording) end)
+    mk("play", "PLAY", 53, 24, 44, function() reg("Auto Walk Play", not W.Playing) end)
+    mk("pause", "PAUSE", 100, 24, 44, function() DH3.WPauseToggle() end)
+    mk("stop", "STOP", 147, 24, 44, function() reg("Auto Walk Record", false) reg("Auto Walk Play", false) end)
+    mk("loop", "LOOP", 194, 24, 44, function() reg("Auto Walk Loop", not W.Loop) end)
+    mk("rev", "REV", 241, 24, 44, function() reg("Auto Walk Reverse", not W.Reverse) end)
+    -- row 2: the time slider (shows where you are, drag it to jump)
+    local lblL = Instance.new("TextLabel", P)
+    lblL.Position = UDim2.new(0, 6, 0, 56)
+    lblL.Size = UDim2.new(0, 40, 0, 18)
+    lblL.BackgroundTransparency = 1
+    lblL.Font = Enum.Font.GothamBold
+    lblL.TextSize = 10
+    lblL.TextColor3 = Color3.new(1, 1, 1)
+    lblL.Text = "0:00"
+    lblL.ZIndex = 21
+    local lblR = lblL:Clone()
+    lblR.Parent = P
+    lblR.Position = UDim2.new(1, -46, 0, 56)
+    local track = Instance.new("Frame", P)
+    track.Position = UDim2.new(0, 48, 0, 60)
+    track.Size = UDim2.new(1, -96, 0, 10)
+    track.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
+    track.BorderSizePixel = 0
+    track.Active = true
+    track.ZIndex = 21
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+    local fill = Instance.new("Frame", track)
+    fill.BackgroundColor3 = Color3.fromRGB(35, 160, 90)
+    fill.BorderSizePixel = 0
+    fill.Size = UDim2.new(0, 0, 1, 0)
+    fill.ZIndex = 22
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+    local thumb = Instance.new("Frame", track)
+    thumb.AnchorPoint = Vector2.new(0.5, 0.5)
+    thumb.Size = UDim2.new(0, 18, 0, 18)
+    thumb.Position = UDim2.new(0, 0, 0.5, 0)
+    thumb.BackgroundColor3 = Color3.new(1, 1, 1)
+    thumb.BorderSizePixel = 0
+    thumb.ZIndex = 24
+    Instance.new("UICorner", thumb).CornerRadius = UDim.new(1, 0)
+    local dragging, lastTp = nil, 0
+    local function seekFrom(px, final)
+        if W.Recording then return end
+        local tot = DH3.WLast()
+        if tot <= 0.1 then return end
+        local r = math.clamp((px - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1)
+        W.Cur = r * tot
+        W.CurRec = W.Rec
+        if W.Playing then
+            W.SeekT = W.Cur
+        else
+            local follow = DH3.WEd and DH3.WEd.Follow
+            local T = W.Reverse and (tot - W.Cur) or W.Cur
+            if (follow and os.clock() - lastTp > 0.08) or (final and not follow) then
+                lastTp = os.clock()
+                DH3.WTpTo(T)
+            end
+        end
+    end
+    track.InputBegan:Connect(function(i)
+        if dragging then return end
+        if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = i
+            seekFrom(i.Position.X, false)
+        end
+    end)
+    UIS.InputChanged:Connect(function(i)
+        if dragging and (i == dragging or (dragging.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement)) then
+            DH3.AWLastX = i.Position.X
+            seekFrom(i.Position.X, false)
+        end
+    end)
+    UIS.InputEnded:Connect(function(i)
+        if dragging and i == dragging then
+            dragging = nil
+            seekFrom(DH3.AWLastX or i.Position.X, true)
+        end
+    end)
+    -- row 3
+    mk("edit", "EDIT", 6, 78, 69, function() DH3.WEditOpen() end)
+    mk("map", "MAP", 78, 78, 69, function() reg("Auto Walk Minimap", not DHX.Mini.On) end)
+    mk("opt", "OPTIONS", 150, 78, 69, function()
+        P.Size = (P.Size.Y.Offset > 130) and UDim2.new(0, 300, 0, 124) or UDim2.new(0, 300, 0, 192)
+        for _, ob in ipairs(optBtns) do ob.Visible = P.Size.Y.Offset > 130 end
+    end)
+    mk("clear", "CLEAR", 222, 78, 69, function() W.Rec = {} W.Fr = {} W.Marks = {} W.Cur = 0 DH3.Status("AW", "Status: cleared") if DHX.WalkDraw then pcall(DHX.WalkDraw) end end)
+    -- row 4 (OPTIONS): the extra switches
+    mk("face", "FACE", 6, 112, 44, function() reg("Auto Walk Face", not W.Face) end, true)
+    mk("emote", "EMOTE", 53, 112, 44, function() reg("Auto Walk Emote", not W.Emote) end, true)
+    mk("exact", "EXACT", 100, 112, 44, function() reg("Auto Walk Exact", not W.Exact) end, true)
+    mk("follow", "FOLLOW", 147, 112, 44, function() if DH3.WEd then DH3.WEd.Follow = not DH3.WEd.Follow end end, true)
+    mk("ask", "ASK", 194, 112, 44, function() reg("Auto Walk Reminder", not (W.Remind ~= false)) end, true)
+    mk("unl", "UNLIM", 241, 112, 44, function() reg("Auto Walk Unlimited", not W.Unlimited) end, true)
+    mk("from", "PLAY FROM START", 6, 146, 138, function()
+        W.PlayFrom = (W.PlayFrom == "Near") and "Start" or "Near"
+        DH3.Status("AW", W.PlayFrom == "Near" and "Status: PLAY starts at the point of the line nearest to you" or "Status: PLAY always starts at the beginning")
+    end, true)
+    mk("guide", "GUIDE", 150, 146, 138, function() DH3.AWGuide() end, true)
     P.Parent = DHX.LowGui()
     DH3.AWPanel = P
     task.spawn(function()
@@ -34486,14 +34977,35 @@ function DH3.AWBuild()
             btns.face.BackgroundColor3 = W.Face and on or off
             btns.emote.BackgroundColor3 = W.Emote and on or off
             btns.exact.BackgroundColor3 = W.Exact and on or off
+            btns.follow.BackgroundColor3 = (DH3.WEd and DH3.WEd.Follow) and on or off
             btns.ask.BackgroundColor3 = (W.Remind ~= false) and on or off
+            btns.unl.BackgroundColor3 = W.Unlimited and on or off
+            btns.map.BackgroundColor3 = DHX.Mini.On and on or off
+            btns.from.Text = (W.PlayFrom == "Near") and "PLAY FROM NEAREST" or "PLAY FROM START"
+            btns.from.BackgroundColor3 = (W.PlayFrom == "Near") and Color3.fromRGB(50, 110, 200) or off
+            btns.guide.BackgroundColor3 = Color3.fromRGB(50, 110, 200)
+            btns.pause.BackgroundColor3 = (W.RecPaused or W.Paused) and Color3.fromRGB(220, 160, 30) or off
+            local tot = DH3.WLast()
+            local cur
+            if W.Recording then cur = tot
+            elseif W.Playing then cur = W.PlayT or 0
+            elseif W.CurRec == W.Rec then cur = W.Cur or 0
+            else cur = 0 end
+            local den = math.max(tot, 0.1)
+            cur = math.clamp(cur, 0, den)
+            if not dragging then
+                fill.Size = UDim2.new(cur / den, 0, 1, 0)
+                thumb.Position = UDim2.new(cur / den, 0, 0.5, 0)
+            end
+            lblL.Text = DH3.WTimeFmt and DH3.WTimeFmt(cur) or "0:00"
+            lblR.Text = DH3.WTimeFmt and DH3.WTimeFmt(tot) or "0:00"
             if W.Recording then
                 local sec = #W.Rec * 0.1
                 title.Text = string.format("AUTO WALK  REC %d:%02d", math.floor(sec / 60), math.floor(sec) % 60)
             elseif not W.Playing then
-                title.Text = "AUTO WALK  " .. (#(W.Rec or {}) > 1 and "ready" or "no recording")
+                title.Text = "AUTO WALK  " .. (#(W.Rec or {}) > 1 and ((W.CurRec == W.Rec and (W.Cur or 0) > 0.3) and "stopped, PLAY goes on" or "ready") or "no recording")
             end
-            task.wait(0.25)
+            task.wait(0.1)
         end
     end)
     -- Emote recording: remember which emote the Emote tab played
@@ -34508,16 +35020,149 @@ function DH3.AWBuild()
     return P
 end
 
+-- 3.1: short how-to for Auto Walk
+function DH3.AWGuide()
+    if DH3.AWGuideP and DH3.AWGuideP.Parent then DH3.AWGuideP.Visible = not DH3.AWGuideP.Visible return end
+    local vs = workspace.CurrentCamera.ViewportSize
+    local P = Instance.new("Frame")
+    P.Name = "DH_AutoWalkGuide"
+    P:SetAttribute("DHKeep", true)
+    P.Size = UDim2.new(0, 300, 0, math.min(250, vs.Y - 20))
+    P.Position = UDim2.new(0, math.floor(vs.X / 2 - 150), 0, 8)
+    P.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+    P.BackgroundTransparency = 0.04
+    P.BorderSizePixel = 0
+    P.ZIndex = 30
+    Instance.new("UICorner", P).CornerRadius = UDim.new(0, 10)
+    local ps = Instance.new("UIStroke", P)
+    ps.Color = Color3.fromRGB(35, 160, 90)
+    ps.Thickness = 1.5
+    local title = Instance.new("TextLabel", P)
+    title.Size = UDim2.new(1, -40, 0, 24)
+    title.Position = UDim2.new(0, 10, 0, 0)
+    title.BackgroundTransparency = 1
+    title.Text = "AUTO WALK GUIDE"
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.TextColor3 = Color3.fromRGB(47, 224, 122)
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.ZIndex = 31
+    DHDrag.Attach(title, {Drag = true, target = P})
+    local close = Instance.new("TextButton", P)
+    close.Size = UDim2.new(0, 22, 0, 20)
+    close.Position = UDim2.new(1, -26, 0, 2)
+    close.BackgroundColor3 = Color3.fromRGB(120, 40, 40)
+    close.BorderSizePixel = 0
+    close.Text = "X"
+    close.Font = Enum.Font.GothamBold
+    close.TextSize = 11
+    close.TextColor3 = Color3.new(1, 1, 1)
+    close.ZIndex = 32
+    Instance.new("UICorner", close).CornerRadius = UDim.new(0, 6)
+    close.MouseButton1Click:Connect(function() P.Visible = false end)
+    local sc = Instance.new("ScrollingFrame", P)
+    sc.Position = UDim2.new(0, 8, 0, 28)
+    sc.Size = UDim2.new(1, -16, 1, -36)
+    sc.BackgroundTransparency = 1
+    sc.BorderSizePixel = 0
+    sc.ScrollBarThickness = 3
+    sc.CanvasSize = UDim2.new(0, 0, 0, 0)
+    sc.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    sc.ZIndex = 31
+    local tx = Instance.new("TextLabel", sc)
+    tx.Size = UDim2.new(1, -6, 0, 0)
+    tx.AutomaticSize = Enum.AutomaticSize.Y
+    tx.BackgroundTransparency = 1
+    tx.TextWrapped = true
+    tx.RichText = true
+    tx.Font = Enum.Font.Gotham
+    tx.TextSize = 12
+    tx.TextColor3 = Color3.fromRGB(225, 225, 225)
+    tx.TextXAlignment = Enum.TextXAlignment.Left
+    tx.TextYAlignment = Enum.TextYAlignment.Top
+    tx.ZIndex = 31
+    tx.Text = table.concat({
+        "<b><font color='#2FE07A'>RECORD</font></b>",
+        "1. Tap REC (red) and walk your path. PAUSE holds it while you wait.",
+        "2. Tap STOP to finish. The limit is 2 hours (UNLIM removes it).",
+        "The line is drawn live: green = normal, red = jump, blue = fall.",
+        "",
+        "<b><font color='#2FE07A'>PLAY</font></b>",
+        "PLAY walks your recording. STOP keeps your place, so PLAY goes on from there.",
+        "Drag the time slider to jump to any minute (it also works while playing).",
+        "OPTIONS > PLAY FROM START: always starts at the beginning.",
+        "OPTIONS > PLAY FROM NEAREST: starts at the point of the line closest to you.",
+        "LOOP repeats it. REV plays it backwards. EXACT repeats every frame (jumps, emotes).",
+        "",
+        "<b><font color='#2FE07A'>EDIT</font></b>",
+        "EDIT opens the editor. Drag the slider, then use the colored buttons:",
+        "FOLLOW (green) moves your character while you drag.",
+        "A and B (orange) mark a piece. KEEP A-B keeps only that piece, DEL A-B (red) removes it.",
+        "CUT < removes everything before the slider, CUT > everything after it.",
+        "SAVE (blue) saves into the saved walk you loaded. RELOAD goes back to the start. GO moves you to the slider.",
+        "",
+        "<b><font color='#2FE07A'>MARKS</font></b>",
+        "In EDIT, put the slider at a good place and tap MARK (blue). Marks show as blue lines on the slider. < MARK and MARK > jump between them, DEL MARK removes the nearest one.",
+        "PLAY FROM SLIDER starts the walk from the slider (or from a mark).",
+        "",
+        "<b><font color='#2FE07A'>SHARE</font></b>",
+        "Travel > Auto Walk > Saved walks: Copy my code puts your recording in the clipboard. A friend pastes it in the code box and taps Import code. Exact frames are not shared, so it plays in normal mode.",
+        "",
+        "<b><font color='#2FE07A'>MAP</font></b>",
+        "MAP shows a small map of the line and where you are.",
+    }, "\n")
+    P.Parent = DHX.LowGui()
+    DH3.AWGuideP = P
+end
+
 DH3.Walk.Loop = false
+DH3.Walk.PlayFrom = "Start"
+DH3.Walk.Marks = {}
 function DH3.PlaySet(on)
     local W = DH3.Walk
+    local was = W.Playing
     W.Playing = on
-    if not on then return end
+    W.Paused = false
+    if not on then
+        -- 3.1: STOP keeps the place, so PLAY goes on from there (the slider shows it)
+        if was then W.Cur = W.PlayT or 0 W.CurRec = W.Rec end
+        return
+    end
+    W.PlayT = 0
     if #W.Rec < 2 then DH3.Status("AW", "Nothing recorded yet. Turn Auto Walk Record ON first") W.Playing = false if DH3.PlayApi then task.defer(function() DH3.PlayApi.Set(false) end) end return end
     task.spawn(function()
         if DHX and DHX.WalkDraw then pcall(DHX.WalkDraw) end
         local reached = true
-        if DHX and DHX.WalkGoStart then
+        local stT = 0
+        if W.CurRec == W.Rec and (W.Cur or 0) > 0.3 and (W.Cur or 0) < DH3.WLast() - 0.3 then stT = W.Cur end
+        local nearMode = false
+        if W.PlayFrom == "Near" and stT == 0 then
+            local _, _, rt0 = DH3.Char()
+            local arr = ((W.Exact and W.Fr and #W.Fr > 2) and W.Fr) or W.Rec
+            if rt0 and arr and #arr > 1 then
+                local bi, bd = nil, math.huge
+                for i = 1, #arr do
+                    local e = arr[i]
+                    local pos = e.cf and e.cf.Position or e.p
+                    local d = (pos - rt0.Position).Magnitude
+                    if d < bd then bd, bi = d, i end
+                end
+                if bi then
+                    local tN = arr[bi].t or 0
+                    stT = W.Reverse and (DH3.WLast() - tN) or tN
+                    nearMode = true
+                    DH3.Status("AW", "Status: starting from the nearest point (" .. DH3.WTimeFmt(tN) .. ")")
+                end
+            end
+        end
+        W.StartT = stT
+        if stT > 0 or nearMode then
+            -- 3.1: go on from where it was stopped or where the slider is (no walk back to the start)
+            local T = W.Reverse and (DH3.WLast() - stT) or stT
+            local cf = DH3.WPosAt(T)
+            local _, _, rt = DH3.Char()
+            if cf and rt and (rt.Position - cf.Position).Magnitude > 12 then DH3.WTpTo(T) end
+        elseif not nearMode and DHX and DHX.WalkGoStart then
             local ok, r = pcall(DHX.WalkGoStart)
             reached = ok and r
         end
@@ -34544,7 +35189,7 @@ function DH3.PlaySet(on)
             if not okRun then DH3.Status("AW", "Status: play error: " .. tostring(errRun), Color3.fromRGB(255, 120, 100)) W.Playing = false end
         until not W.Playing or not W.Loop
         floatTo(false)
-        if W.Playing then DH3.Status("AW", "Status: finished", Color3.fromRGB(80, 220, 120)) end
+        if W.Playing then DH3.Status("AW", "Status: finished", Color3.fromRGB(80, 220, 120)) W.Cur = 0 end
         W.Playing = false
         if DH3.PlayApi then pcall(function() DH3.PlayApi.Set(false) end) end
     end)
@@ -34560,6 +35205,7 @@ function DH3.NpcUI()
     card.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
     card.BorderSizePixel = 0
     Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
+    do local cst = Instance.new("UIStroke", card) cst.Thickness = 1 cst.Color = Color3.fromRGB(55, 55, 55) cst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border end
     local lay = Instance.new("UIListLayout", card)
     lay.Padding = UDim.new(0, 6)
     lay.SortOrder = Enum.SortOrder.LayoutOrder
@@ -34638,12 +35284,42 @@ function DH3.NpcUI()
     row({name = "Refresh List", text = "Tap", order = 2, onClick = DH3.NpcRefresh})
     line(3) line(5) line(7) line(9)
     row({name = "Teleport to NPC", text = "Tap", order = 3, onClick = function()
-        local e = DH3.NpcPick()
+        local e = DH3.NpcPick(true)
         local _, _, root = DH3.Char()
-        if e and root then pcall(function() root.CFrame = e.root.CFrame * CFrame.new(0, 0, 4) end) end
+        if not root then return end
+        if e then
+            if (e.root.Position - root.Position).Magnitude > 250 then DH3.Say("Far away, loading the area...") end
+            pcall(function() root.CFrame = e.root.CFrame * CFrame.new(0, 0, 4) end)
+        elseif DH3.Npc.Pos then
+            DH3.Say("Far away, loading the area...")
+            local p0 = DH3.Npc.Pos
+            pcall(function() root.CFrame = CFrame.new(p0 + Vector3.new(0, 4, 4)) end)
+            task.spawn(function()
+                local e2 = DH3.NpcWait(8)
+                local _, _, r2 = DH3.Char()
+                if e2 and r2 then pcall(function() r2.CFrame = e2.root.CFrame * CFrame.new(0, 0, 4) end) end
+            end)
+        else
+            DH3.Say("No NPC found in this map")
+        end
     end})
     local sp = row({name = "Spectate NPC", switch = true, value = false, order = 4, onChange = function(on)
-        if on and not DH3.NpcPick() then if DH3.SpecApi then DH3.SpecApi.Switch.Set(false, true) end return end
+        if on and not DH3.NpcPick(true) then
+            if DH3.Npc.Pos then
+                task.spawn(function()
+                    local e2 = DH3.NpcWait(12)
+                    if e2 then DH3.NpcSpecSet(true)
+                    else
+                        DH3.Say("Could not load that NPC (too far). Try Teleport first")
+                        if DH3.SpecApi then pcall(function() DH3.SpecApi.Switch.Set(false, true) end) end
+                    end
+                end)
+                return
+            end
+            DH3.Say("No NPC found in this map")
+            if DH3.SpecApi then DH3.SpecApi.Switch.Set(false, true) end
+            return
+        end
         DH3.NpcSpecSet(on)
     end})
     DH3.SpecApi = sp
@@ -34736,8 +35412,7 @@ end
 
 function BuildModsPart11()
     if not DHMods.Scroll then return end
-    DHMods.Header("ADMIN DETECTOR")
-    DHMods.AddToggle("Admin Detector", "Warns when the game owner, a group admin/mod/dev or Roblox staff joins your server", DH3.Adm.Set)
+    -- 3.1: Admin Detector moved to Info > Tools
 end
 pcall(BuildModsPart11)
 
@@ -36820,6 +37495,8 @@ DHAvtBoot = function()
         pages[d[1]] = f
         local b = btn(subStrip, d[2], 3 + (i - 1) * 60, 4, 56, 26, (i == 1) and Color3.fromRGB(35, 160, 90) or P.btn)
         b.TextSize = 10
+        b.AutoButtonColor = false
+        b.Selectable = false
         subs[d[1]] = b
         local st = label(f, "", {Position = UDim2.new(0, 0, 1, -26), Size = UDim2.new(1, 0, 0, 26), TextColor3 = P.dim, TextWrapped = true,
             TextYAlignment = Enum.TextYAlignment.Center, TextSize = 10, TextTruncate = Enum.TextTruncate.None})
@@ -41413,9 +42090,7 @@ function BuildOtherSettings()
     ------------------------------------------------
     DHNoAudio = SetNoAudio -- the No Audio switch now lives in Visual > Performance
     AddToggle("Join/Leave Alert", "Small notice when a player joins or leaves", SetJoinAlert)
-    AddToggle("Exploiter Detector", "Flag players with suspicious speed, flying, teleport, noclip, fake emote or animation spam", function(on) if DHExp then DHExp.Set(on) end end)
-    DHExpAIToggle = AddToggle("ED AI Check", "AI looks at flagged players and says likely / unsure / unlikely (marks only, sends numbers only)", function(on) if DHExp and DHExp.AI then DHExp.AI.On = on end end)
-    DHExpAIToggle.Set(true)
+    -- 3.1: Exploiter Detector and ED AI Check moved to Info > Tools
     local mvToggle = AddToggle("Move Button", "Move, resize or hide game buttons", function(on) DHMove.Set(on) end)
     DHMoveToggle = mvToggle
     DHLogToggle = AddToggle("Send Console Log", "Send short error/status lines (no name) to the owner's web console", function(on) if DHLog then DHLog.Set(on) end end)
@@ -42333,8 +43008,9 @@ DHStaffBoot = function()
     local kickB = Btn(sel, "Kick", C.red, {Size = UDim2.new(0.25, -6, 0, 30), Position = UDim2.new(0.25, 4, 0, 120)})
     local blockB = Btn(sel, "Block", C.red, {Size = UDim2.new(0.25, -6, 0, 30), Position = UDim2.new(0.5, 0, 0, 120)})
     local unbanB = Btn(sel, "Unblock", C.green, {Size = UDim2.new(0.25, -6, 0, 30), Position = UDim2.new(0.75, -4, 0, 120)})
-    local adminB = Btn(sel, "Make admin", C.blue, {Size = UDim2.new(0.5, -12, 0, 28), Position = UDim2.new(0, 8, 0, 156)})
-    local clearB = Btn(sel, "Clear warnings", C.grey, {Size = UDim2.new(0.5, -12, 0, 28), Position = UDim2.new(0.5, 4, 0, 156)})
+    local adminB = Btn(sel, "Make admin", C.blue, {Size = UDim2.new(0.34, -10, 0, 28), Position = UDim2.new(0, 8, 0, 156)})
+    local clearB = Btn(sel, "Clear warnings", C.grey, {Size = UDim2.new(0.33, -6, 0, 28), Position = UDim2.new(0.34, 0, 0, 156)})
+    local limB = Btn(sel, "Limit", C.yellow, {Size = UDim2.new(0.33, -10, 0, 28), Position = UDim2.new(0.67, 2, 0, 156)})
     local tamperB = Btn(sel, "Clear 'modified copy' flag", C.yellow, {Size = UDim2.new(1, -16, 0, 28), Position = UDim2.new(0, 8, 0, 190), Visible = false})
     local selMsg = Lbl(sel, "", {Size = UDim2.new(1, -16, 0, 40), Position = UDim2.new(0, 8, 0, 222), TextSize = 10, TextYAlignment = Enum.TextYAlignment.Top})
     Lbl(users, "PLAYERS IN THIS SERVER", {Size = UDim2.new(1, -6, 0, 16), Font = Enum.Font.GothamBold, TextColor3 = C.dim, LayoutOrder = 3})
@@ -42370,7 +43046,7 @@ DHStaffBoot = function()
                     sb.Position = UDim2.new(1, -136, 0, 6)
                     local jb = Btn(it, "Join", C.green, {Size = UDim2.new(0, 60, 0, 22), Position = UDim2.new(1, -70, 0, 6)})
                     jb.MouseButton1Click:Connect(function()
-                        pcall(function() game:GetService("TeleportService"):TeleportToPlaceInstance(r.place, string.sub(r.room, 3), Player) end)
+                        DHJoin.Go(r.place, string.sub(r.room, 3))
                     end)
                 end
             end
@@ -42383,6 +43059,7 @@ DHStaffBoot = function()
 
     local function KickText()
         if S.Role ~= "admin" then return "Kick" end
+        if S.KickCd and os.clock() < S.KickCd then return "Kick " .. math.ceil(S.KickCd - os.clock()) .. "s" end   -- 3.1: 120 s pause between kicks (Admin)
         if S.KickLeft == nil then return "Kick" end
         return "Kick " .. tostring(S.KickLeft) .. "/3"
     end
@@ -42474,7 +43151,7 @@ DHStaffBoot = function()
         Do(function()
             local data, err = S.Call("warn", WithTarget({reason = reason.Text}))
             if not data then Say(selMsg, tostring(err), C.bad) return end
-            Say(selMsg, data.auto and ("Warned. That was warning " .. data.limit .. ": blocked for 1 day.") or ("Warned (" .. data.count .. "/" .. data.limit .. ")."), C.ok)
+            Say(selMsg, data.pending and ("Warned (" .. data.limit .. "/" .. data.limit .. "). A Block request for 1 day was sent to the Owner.") or (data.auto and ("Warned. That was warning " .. data.limit .. ": blocked for 1 day.") or ("Warned (" .. data.count .. "/" .. data.limit .. ").")), C.ok)
             Refresh1()
         end)
     end)
@@ -42482,23 +43159,49 @@ DHStaffBoot = function()
         local s = S.Sel
         if not s then return end
         if S.Role == "admin" and S.KickLeft == 0 then Say(selMsg, "No kicks left. They come back 24 hours after each kick.", C.bad) return end
+        if S.Role == "admin" and S.KickCd and os.clock() < S.KickCd then Say(selMsg, "Wait " .. math.ceil(S.KickCd - os.clock()) .. " more seconds before the next kick.", C.bad) return end
         S.Card("Kick " .. tostring(s.name) .. "?", "They are removed from the game. This works only if they use DaffzHub. A message is optional.", {
             {"Kick", C.red, function(msg)
                 local data, err, d = S.Call("kick", WithTarget({msg = msg ~= "" and msg or reason.Text}))
                 if data then
+                    if S.Role == "admin" then
+                        S.KickCd = os.clock() + 120
+                        task.spawn(function()
+                            while S.KickCd and os.clock() < S.KickCd and kickB.Parent do
+                                pcall(UpdateHeader)
+                                task.wait(1)
+                            end
+                            pcall(UpdateHeader)
+                        end)
+                    end
                     if data.kickLeft ~= nil then S.KickLeft = data.kickLeft UpdateHeader() end
                     Say(selMsg, "Kick sent. It arrives within about 30 seconds.", C.ok)
                 else
                     if d and d.kickLeft ~= nil then S.KickLeft, S.KickNext = d.kickLeft, d.kickNext UpdateHeader() end
+                    if d and tonumber(d.kickWait) then S.KickCd = os.clock() + tonumber(d.kickWait) end
                     Say(selMsg, tostring(err), C.bad)
                 end
             end},
             {"Cancel", C.grey},
         }, "Message to the player (optional)", C.red)
     end)
+    local function OkAdminDur(d) return d == 3600 or d == 86400 or d == 604800 end
     blockB.MouseButton1Click:Connect(function()
         local s = S.Sel
         if not s then return end
+        if S.Role == "admin" then   -- 3.1: a block from an admin needs the Owner
+            local d0 = DUR[durI][2]
+            if not OkAdminDur(d0) then Say(selMsg, "Pick 1 hour, 1 day or 7 days (admins have no longer blocks).", C.bad) return end
+            if #reason.Text < 3 then Say(selMsg, "A reason is required to ask for a block (at least 3 letters).", C.bad) return end
+            S.Card("Ask the Owner to block " .. tostring(s.name) .. "?", "The Owner decides. Time: " .. DUR[durI][1] .. ".\nReason: " .. reason.Text, {
+                {"Send request", C.red, function()
+                    local data, err = S.Call("reqsend", WithTarget({kind = "block", dur = d0, reason = reason.Text}))
+                    Say(selMsg, data and "Request sent to the Owner (Requests tab)." or tostring(err), data and C.ok or C.bad)
+                end},
+                {"Cancel", C.grey},
+            }, nil, C.red)
+            return
+        end
         local untilIso, desc = nil, "permanently"
         local d = DUR[durI][2]
         if d == -1 then
@@ -42519,6 +43222,25 @@ DHStaffBoot = function()
             end},
             {"Cancel", C.grey},
         }, nil, C.red)
+    end)
+    limB.MouseButton1Click:Connect(function()
+        local s = S.Sel
+        if not s then return end
+        local d0 = DUR[durI][2]
+        local owner = S.Role == "owner"
+        if d0 == -1 then Say(selMsg, "Limit does not use Custom date. Pick a time.", C.bad) return end
+        if not owner and not OkAdminDur(d0) then Say(selMsg, "Pick 1 hour, 1 day or 7 days (admins have no permanent limit).", C.bad) return end
+        local function Send(feature)
+            local data, err
+            if owner then data, err = S.Call("setlimit", WithTarget({feature = feature, dur = d0 or 0, reason = reason.Text}))
+            else data, err = S.Call("reqsend", WithTarget({kind = "limit", feature = feature, dur = d0, reason = reason.Text})) end
+            Say(selMsg, data and (owner and "Limit set." or "Request sent to the Owner (Requests tab).") or tostring(err), data and C.ok or C.bad)
+        end
+        S.Card((owner and "Limit " or "Ask the Owner to limit ") .. tostring(s.name) .. "?", "What should they not be able to use? Time: " .. DUR[durI][1] .. ".", {
+            {"Message", C.red, function() Send("message") end},
+            {"ChatBot", C.red, function() Send("chatbot") end},
+            {"Cancel", C.grey},
+        }, nil, C.yellow)
     end)
     unbanB.MouseButton1Click:Connect(function()
         if not S.Sel then return end
@@ -42579,6 +43301,57 @@ DHStaffBoot = function()
     end
     bRef.MouseButton1Click:Connect(function() Do(S.RefreshBans) end)
 
+    -- ===== 3.1 Requests (admin: own requests; owner: the queue) + active limits =====
+    local rq = AddTab("requests", "Requests", false, function() S.RefreshReqs() end)
+    local rTop = Item(rq, 30, 1)
+    local rRef = Btn(rTop, "Refresh", C.blue, {Size = UDim2.new(0, 80, 0, 22), Position = UDim2.new(1, -86, 0, 4)})
+    local rMsg = Lbl(rTop, "", {Size = UDim2.new(1, -100, 1, 0), Position = UDim2.new(0, 8, 0, 0), TextSize = 10, TextWrapped = false})
+    local function DurText(sec) return sec == 3600 and "1 hour" or sec == 86400 and "1 day" or sec == 604800 and "7 days" or (tostring(sec) .. "s") end
+    function S.RefreshReqs()
+        local data, err = S.Call("reqs")
+        Clear(rq, 100)
+        if not data then Say(rMsg, tostring(err), C.bad) return end
+        local owner = S.Role == "owner"
+        local n = 0
+        for _, r in ipairs(data.reqs or {}) do
+            if not (owner and r.status ~= "pending") then
+                n = n + 1
+                local it = Item(rq, 58, 100 + n)
+                local what = r.kind == "block" and ("BLOCK " .. DurText(r.dur_sec)) or ("LIMIT " .. tostring(r.feature) .. " " .. DurText(r.dur_sec))
+                Lbl(it, tostring(r.name or r.uid) .. "  -  " .. what, {Size = UDim2.new(1, -150, 0, 16), Position = UDim2.new(0, 8, 0, 3), Font = Enum.Font.GothamBold, TextWrapped = false})
+                Lbl(it, "by " .. tostring(r.by_name or "?") .. " | " .. tostring(r.status) .. " | " .. tostring(r.reason or "-") .. (r.decide_note and (" | " .. r.decide_note) or ""),
+                    {Size = UDim2.new(1, -150, 0, 34), Position = UDim2.new(0, 8, 0, 20), TextSize = 10, TextColor3 = C.dim, TextYAlignment = Enum.TextYAlignment.Top})
+                if r.status == "pending" then
+                    if owner then
+                        local ok = Btn(it, "Accept", C.green, {Size = UDim2.new(0, 66, 0, 24), Position = UDim2.new(1, -140, 0, 17)})
+                        local no = Btn(it, "Reject", C.red, {Size = UDim2.new(0, 66, 0, 24), Position = UDim2.new(1, -70, 0, 17)})
+                        ok.MouseButton1Click:Connect(function() Do(function() local d2, e2 = S.Call("reqdecide", {id = r.id, accept = true}) if not d2 then Say(rMsg, tostring(e2), C.bad) end S.RefreshReqs() end) end)
+                        no.MouseButton1Click:Connect(function() Do(function() local d2, e2 = S.Call("reqdecide", {id = r.id, accept = false}) if not d2 then Say(rMsg, tostring(e2), C.bad) end S.RefreshReqs() end) end)
+                    else
+                        local cn = Btn(it, "Cancel", C.grey, {Size = UDim2.new(0, 66, 0, 24), Position = UDim2.new(1, -72, 0, 17)})
+                        cn.MouseButton1Click:Connect(function() Do(function() S.Call("reqcancel", {id = r.id}) S.RefreshReqs() end) end)
+                    end
+                end
+            end
+        end
+        local lim = S.Call("limits")
+        local nl = 0
+        if lim and lim.limits then
+            for i, l in ipairs(lim.limits) do
+                nl = nl + 1
+                local it = Item(rq, 44, 300 + i)
+                Lbl(it, tostring(l.name or l.uid) .. "  -  LIMIT " .. tostring(l.feature), {Size = UDim2.new(1, -90, 0, 16), Position = UDim2.new(0, 8, 0, 3), Font = Enum.Font.GothamBold, TextWrapped = false})
+                Lbl(it, untilText(l["until"]) .. " | by " .. tostring(l.by_name or "?"), {Size = UDim2.new(1, -90, 0, 16), Position = UDim2.new(0, 8, 0, 22), TextSize = 10, TextColor3 = C.dim, TextWrapped = false})
+                if owner then
+                    local u = Btn(it, "Remove", C.green, {Size = UDim2.new(0, 70, 0, 24), Position = UDim2.new(1, -76, 0, 10)})
+                    u.MouseButton1Click:Connect(function() Do(function() S.Call("unlimit", {id = l.id, target = l.uid, tname = l.name}) S.RefreshReqs() end) end)
+                end
+            end
+        end
+        Say(rMsg, n .. (owner and " request(s) waiting" or " request(s)") .. " | " .. nl .. " active limit(s)")
+    end
+    rRef.MouseButton1Click:Connect(function() Do(S.RefreshReqs) end)
+
     -- ===== Announce =====
     local ann = AddTab("announce", "Announce", false)
     local aBox = Box(Item(ann, 70, 1), "Announcement text (max 200 characters)", {Size = UDim2.new(1, -8, 1, -8), Position = UDim2.new(0, 4, 0, 4), MultiLine = true, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top})
@@ -42607,8 +43380,9 @@ DHStaffBoot = function()
     -- ===== Admins (owner) =====
     local adm = AddTab("admins", "Admins", true, function() S.RefreshAdmins() end)
     local invRow = Item(adm, 34, 1)
-    local iBox = Box(invRow, "Username or user ID", {Size = UDim2.new(1, -96, 0, 26), Position = UDim2.new(0, 4, 0, 4)})
-    local iBtn = Btn(invRow, "Invite", C.blue, {Size = UDim2.new(0, 84, 0, 26), Position = UDim2.new(1, -88, 0, 4)})
+    local iBox = Box(invRow, "Username or user ID", {Size = UDim2.new(1, -176, 0, 26), Position = UDim2.new(0, 4, 0, 4)})
+    local iBtn = Btn(invRow, "Invite", C.blue, {Size = UDim2.new(0, 80, 0, 26), Position = UDim2.new(1, -168, 0, 4)})
+    local addNowB = Btn(invRow, "Add now", C.green, {Size = UDim2.new(0, 80, 0, 26), Position = UDim2.new(1, -84, 0, 4)})
     local iMsg = Lbl(adm, "The person gets a popup with Accept / Decline (10 minutes). After Accept their DaffzHub receives the access by itself. Removing an admin is silent.", {Size = UDim2.new(1, -6, 0, 14), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, TextSize = 10, TextColor3 = C.dim})
     function S.RefreshAdmins()
         local data, err = S.Call("admins")
@@ -42629,6 +43403,14 @@ DHStaffBoot = function()
             end)
         end
     end
+    addNowB.MouseButton1Click:Connect(function()
+        if iBox.Text == "" then return end
+        Do(function()
+            local data, err = S.Call("addadmin", {q = iBox.Text})
+            Say(iMsg, data and (tostring(data.name) .. " is added. Their DaffzHub accepts by itself when they are online (up to 7 days).") or tostring(err), data and C.ok or C.bad)
+            if data then iBox.Text = "" S.RefreshAdmins() end
+        end)
+    end)
     iBtn.MouseButton1Click:Connect(function()
         if iBox.Text == "" then return end
         Do(function()
@@ -42815,14 +43597,10 @@ DHStaffBoot = function()
         -- SubTabs at the top of the Setting tab: "Setting | Staff Panel" (only for Owner / Admin)
         if S.Role and not S.Row then
             S.Strip = DHSub.Strip(SettingContent, 30)
-            local bar = N("Frame", SettingContent, {Size = UDim2.new(1, -16, 0, 28), Position = UDim2.new(0, 8, 0, 5), BackgroundTransparency = 1, ZIndex = 31})
             local ON, OFF = Color3.fromRGB(35, 160, 90), Color3.fromRGB(30, 30, 30)
-            local b1 = Btn(bar, "Setting", ON, {Size = UDim2.new(0.5, -3, 1, 0), Position = UDim2.new(0, 0, 0, 0), TextSize = 13, ZIndex = 31})
-            local b2 = Btn(bar, "Staff Panel", OFF, {Size = UDim2.new(0.5, -3, 1, 0), Position = UDim2.new(0.5, 3, 0, 0), TextSize = 13, ZIndex = 31})
-            Round(b1, 6)
-            Round(b2, 6)
-            DHSub.Skin(b1, 31)
-            DHSub.Skin(b2, 31)
+            local bar, rb = DHSub.Row(SettingContent, {"Setting", "Staff Panel"}, {z = 31, name = "SettingSubRow"})
+            local b1, b2 = rb[1], rb[2]
+            b1.BackgroundColor3 = ON
             local function pick(staff)
                 panel.Visible = staff
                 -- the Setting list is hidden while the panel is open, so touches never reach its sliders
@@ -42915,7 +43693,19 @@ DHStaffBoot = function()
             S.OffGui, S.OffUi = nil, nil
         end
         -- the invitation
-        if data.invite and not S.InvCard then
+        if data.invite and data.invite.auto and not S.AutoAcc then
+            S.AutoAcc = true
+            local d2, e2 = S.Call("accept")
+            if d2 and type(d2.key) == "string" then
+                DHDet.Key = d2.key
+                pcall(DHDet.SaveKey)
+                Toast("You are now a DaffzHub Admin (added by the Owner)", C.ok)
+                task.defer(S.Poll)
+            else
+                S.AutoAcc = nil
+                S.LastErr = "auto accept: " .. tostring(e2)
+            end
+        elseif data.invite and not data.invite.auto and not S.InvCard then
             local f
             f = S.Card("Admin invitation", tostring(data.invite.from or "The owner") .. " invited you to be a DaffzHub Admin.\nAdmins can block, warn, announce and kick (3 per day).", {
                 {"Accept", C.green, function()
@@ -42968,7 +43758,7 @@ DHStaffBoot = function()
         while S.Alive and (ScreenGui.Parent or S.Banned) do
             local okp, ep = pcall(origPoll)
             if not okp then S.Busy = false S.LastErr = "poll error: " .. tostring(ep) end
-            task.wait(30)
+            task.wait(S.Role and 30 or 90)   -- 3.1: staff 30 s, everybody else 90 s (saves server requests)
         end
     end)
     -- WATCHDOG: if the check loop stops (killed or broken), this one polls instead and puts DHStaff.Poll back
@@ -42976,7 +43766,7 @@ DHStaffBoot = function()
         task.wait(45)
         while S.Alive and (ScreenGui.Parent or S.Banned) do
             if S.Poll ~= origPoll then S.Poll = origPoll end
-            if os.clock() - (S.LastPoll or 0) > 150 then
+            if os.clock() - (S.LastPoll or 0) > 300 then
                 S.Busy = false
                 local okp, ep = pcall(origPoll)
                 if not okp then S.LastErr = "watchdog poll error: " .. tostring(ep) end
@@ -43289,6 +44079,54 @@ function DHInfoSub.Build()
     page2.Position = InfoScroll.Position
     page2.Size = InfoScroll.Size
     DHInfoSub.Page2 = page2
+    -- the third page: Tools (Admin Detector, Exploiter Detector, ED AI Check)
+    local page3 = Instance.new("ScrollingFrame", InfoContent)
+    page3.BackgroundTransparency = 1
+    page3.BorderSizePixel = 0
+    page3.ScrollBarThickness = 1
+    page3.ScrollBarImageColor3 = Color3.fromRGB(60, 60, 60)
+    page3.CanvasSize = UDim2.new(0, 0, 0, 0)
+    page3.ClipsDescendants = true
+    page3.Position = InfoScroll.Position
+    page3.Size = InfoScroll.Size
+    page3.Visible = false
+    local lay3 = Instance.new("UIListLayout", page3)
+    lay3.Padding = UDim.new(0, 8)
+    lay3.SortOrder = Enum.SortOrder.LayoutOrder
+    lay3:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        page3.CanvasSize = UDim2.new(0, 0, 0, lay3.AbsoluteContentSize.Y + 20)
+    end)
+    DHInfoSub.Page3 = page3
+    DHInfoSub.Tools = {}
+    for i, d in ipairs({
+        {"Admin Detector", "Warns when the game owner, a group admin/mod/dev or Roblox staff joins your server", function(on) if DH3 and DH3.Adm then DH3.Adm.Set(on) end end, false},
+        {"Exploiter Detector", "Flag players with suspicious speed, flying, teleport, noclip, fake emote or animation spam", function(on) if DHExp then DHExp.Set(on) end end, false},
+        {"ED AI Check", "AI looks at flagged players and says likely / unsure / unlikely (marks only, sends numbers only)", function(on) if DHExp and DHExp.AI then DHExp.AI.On = on end end, true},
+    }) do
+        local row = DHUI.Card(page3, UDim2.new(1, 0, 0, 52), i)
+        local nm = Instance.new("TextLabel", row)
+        nm.Size = UDim2.new(1, -80, 0, 18)
+        nm.Position = UDim2.new(0, 10, 0, 7)
+        nm.BackgroundTransparency = 1
+        nm.Text = d[1]
+        nm.Font = Enum.Font.GothamBold
+        nm.TextSize = 13
+        nm.TextColor3 = Color3.new(1, 1, 1)
+        nm.TextXAlignment = Enum.TextXAlignment.Left
+        local ds = Instance.new("TextLabel", row)
+        ds.Size = UDim2.new(1, -80, 0, 18)
+        ds.Position = UDim2.new(0, 10, 0, 27)
+        ds.BackgroundTransparency = 1
+        ds.Text = d[2]
+        ds.Font = Enum.Font.Gotham
+        ds.TextSize = 10
+        ds.TextColor3 = Color3.fromRGB(150, 150, 150)
+        ds.TextXAlignment = Enum.TextXAlignment.Left
+        ds.TextTruncate = Enum.TextTruncate.AtEnd
+        local sw = DHUI.Switch(row, UDim2.new(1, -56, 0.5, -12), false, d[3])
+        DHInfoSub.Tools[d[1]] = sw
+        if d[4] then sw.Set(true) end
+    end
     -- numbering
     local nInfo, nHub = 0, 0
     local function rank(map, name) return map[name] or 99 end
@@ -43310,30 +44148,20 @@ function DHInfoSub.Build()
         end
     end
     -- the two buttons
-    local bar = Instance.new("Frame", InfoContent)
-    bar.Name = "InfoSubBar"
-    bar.Position = UDim2.new(0, 10, 0, 48)
-    bar.Size = UDim2.new(1, -20, 0, 28)
-    bar.BackgroundTransparency = 1
-    bar.ZIndex = 4
+    local bar, rowBtns = DHSub.Row(InfoContent, {"Info", "DaffzHub", "Tools"}, {pos = UDim2.new(0, 10, 0, 48), size = UDim2.new(1, -20, 0, 28), z = 4, name = "InfoSubBar"})
     local OFF = Color3.fromRGB(25, 25, 25)
     local ON = Color3.fromRGB(35, 160, 90)
     local btns = {}
     local function pick(which)
         DHInfoSub.Active = which
         InfoScroll.Visible = which == "info"
+        page3.Visible = which == "tools"
         page2.Visible = which == "hub"
         for k, b in pairs(btns) do b.BackgroundColor3 = (k == which) and ON or OFF end
     end
-    for i, d in ipairs({{"info", "Info"}, {"hub", "DaffzHub"}}) do
-        local b = Instance.new("TextButton", bar)
-        b.Size = UDim2.new(0.5, -4, 1, 0)
-        b.Position = UDim2.new((i - 1) * 0.5, (i - 1) * 4, 0, 0)
-        b.Text = d[2]
-        b.TextColor3 = Color3.new(1, 1, 1)
+    for i, d in ipairs({{"info", "Info"}, {"hub", "DaffzHub"}, {"tools", "Tools"}}) do
+        local b = rowBtns[i]
         b.BackgroundColor3 = OFF
-        b.AutoButtonColor = false
-        pcall(DHSub.Skin, b, 5)
         btns[d[1]] = b
         b.MouseButton1Click:Connect(function() pick(d[1]) end)
     end
@@ -43346,6 +44174,51 @@ pcall(DHInfoSub.Build)
 -- DHScrollFix: a scroll list must always be able to reach its last item. If a list sticks out below the window (or the box that
 -- clips it), the part that sticks out is added as empty space at the bottom of that list, so nothing is cut off any more.
 -- ================================================
+-- DHJoin.Go: join a server with a clear status (a notice says what is happening and why it failed)
+DHJoin = {Busy = false}
+DHJoin.Why = {}
+for k, t in pairs({GameFull = "The server is full", GameEnded = "That server is closed (the player already left)",
+    GameNotFound = "That server was not found (it is gone)", Unauthorized = "Roblox does not allow this join (private place or a map of another creator)",
+    Flooded = "Too many teleports, wait a moment and try again", IsTeleporting = "You are already teleporting"}) do
+    pcall(function() DHJoin.Why[Enum.TeleportResult[k]] = t end)
+end
+function DHJoin.Say(text, col)
+    if DHAlertToast then pcall(DHAlertToast, "Join | " .. text, col or Color3.fromRGB(35, 160, 90)) end
+end
+function DHJoin.Go(place, job)
+    if DHJoin.Busy then DHJoin.Say("Already joining, wait...", Color3.fromRGB(240, 190, 40)) return end
+    if game.PlaceId == tonumber(place) and game.JobId == job then DHJoin.Say("You are already in that server", Color3.fromRGB(240, 190, 40)) return end
+    local TS = game:GetService("TeleportService")
+    DHJoin.Busy = true
+    DHJoin.Say("Joining the server" .. (game.PlaceId ~= tonumber(place) and " (another map)" or "") .. "...")
+    local c
+    c = TS.TeleportInitFailed:Connect(function(plr, res, msg)
+        if plr ~= Player then return end
+        if c then c:Disconnect() c = nil end
+        DHJoin.Busy = false
+        local m = tostring(msg or "")
+        if m:lower():find("different creator", 1, true) then
+            local link = "roblox://experiences/start?placeId=" .. tostring(place) .. "&gameInstanceId=" .. tostring(job)
+            local copied = false
+            pcall(function() if setclipboard then setclipboard(link) copied = true end end)
+            DHJoin.Say("Roblox blocks joining a map of ANOTHER creator from inside a game (not a hub bug)." .. (copied and " The join link was copied, open it outside the game." or ""), Color3.fromRGB(220, 70, 70))
+            return
+        end
+        DHJoin.Say("Failed: " .. (DHJoin.Why[res] or tostring(m ~= "" and m or res)), Color3.fromRGB(220, 70, 70))
+    end)
+    local ok, err = pcall(function() TS:TeleportToPlaceInstance(tonumber(place) or place, job, Player) end)
+    if not ok then
+        if c then c:Disconnect() c = nil end
+        DHJoin.Busy = false
+        DHJoin.Say("Failed: " .. tostring(err), Color3.fromRGB(220, 70, 70))
+        return
+    end
+    task.delay(20, function()
+        if c then c:Disconnect() c = nil end
+        DHJoin.Busy = false
+    end)
+end
+
 DHScrollFix = {List = {}, Mine = {}}
 -- a list with a fixed canvas height (not automatic): measure where its last visible item really ends, and when the canvas is
 -- shorter than that, make it as tall as needed. This is what lets the very last item of a page be reached.
@@ -43383,8 +44256,55 @@ function DHScrollFix.One(sc)
         sc.CanvasSize = UDim2.new(cs.X.Scale, cs.X.Offset, 0, want)
     end
 end
+-- DHUI.Safe: room for the card borders. A card that is as wide as its list has its border cut off by the list that clips it,
+-- so every vertical list gets 2 px of space left, right and on top (the rows keep their size, they only move in a little).
+function DHUI.Safe(sc)
+    local function apply()
+        if sc.Parent == nil or sc:GetAttribute("DHSafe") then return true end
+        if sc.ScrollingDirection == Enum.ScrollingDirection.X then return true end
+        local lay = sc:FindFirstChildOfClass("UIListLayout")
+        if not lay then return false end
+        if lay.FillDirection ~= Enum.FillDirection.Vertical then return true end
+        sc:SetAttribute("DHSafe", true)
+        local up = sc:FindFirstChildOfClass("UIPadding")
+        if not up then up = Instance.new("UIPadding") up.Parent = sc end
+        if up.PaddingLeft.Offset < 3 then up.PaddingLeft = UDim.new(0, 3) end
+        if up.PaddingRight.Offset < 3 then up.PaddingRight = UDim.new(0, 3) end
+        if up.PaddingTop.Offset < 3 then up.PaddingTop = UDim.new(0, 3) end
+        if up.PaddingBottom.Offset < 3 then up.PaddingBottom = UDim.new(0, 3) end
+        return true
+    end
+    task.defer(function()
+        if pcall(apply) and sc:GetAttribute("DHSafe") then return end
+        local c
+        c = sc.ChildAdded:Connect(function(o)
+            if o:IsA("UIListLayout") then
+                task.defer(function() pcall(apply) end)
+                if c then c:Disconnect() c = nil end
+            end
+        end)
+    end)
+end
+
+-- DHUI.Card: the shared container (rounded, thin border inside the box, never cut off). Put the rows inside it.
+function DHUI.Card(parent, size, order)
+    local f = Instance.new("Frame")
+    f.Size = size or UDim2.new(1, 0, 0, 52)
+    f.LayoutOrder = order or 0
+    f.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    f.BorderSizePixel = 0
+    Instance.new("UICorner", f).CornerRadius = UDim.new(0, 10)
+    local st = Instance.new("UIStroke", f)
+    st.Thickness = 1
+    st.Color = Color3.fromRGB(55, 55, 55)
+    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    f.Parent = parent
+    return f
+end
+
 function DHScrollFix.Add(o)
     if o:IsA("ScrollingFrame") then
+        pcall(DHUI.Safe, o)
         DHScrollFix.List[o] = true
         -- a page script that sets its own canvas height again is corrected right after
         o:GetPropertyChangedSignal("CanvasSize"):Connect(function()
@@ -45170,6 +46090,23 @@ FeaturesLayout = Instance.new("UIListLayout", FeaturesScroll)
 FeaturesLayout.Padding = UDim.new(0, 5)
 FeaturesLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
 
+-- 3.1: a line that starts with "[Staff] " (in the feature list or in What's New) is shown only to Owner / Admin
+DHStaffGate = {List = {}}
+function DHStaffGate.Add(lbl)
+    DHStaffGate.List[#DHStaffGate.List + 1] = lbl
+    lbl.Visible = DHStaff ~= nil and DHStaff.Role ~= nil
+end
+task.spawn(function()
+    while ScreenGui and ScreenGui.Parent do
+        task.wait(3)
+        local on = DHStaff ~= nil and DHStaff.Role ~= nil
+        for i = #DHStaffGate.List, 1, -1 do
+            local l = DHStaffGate.List[i]
+            if l.Parent then l.Visible = on else table.remove(DHStaffGate.List, i) end
+        end
+    end
+end)
+
 -- DAFTAR FITUR
 featureItems = {
     "📜 LIBRARY TAB (Library, Online, Editor)",
@@ -45316,6 +46253,30 @@ featureItems = {
     "   • Only Gun: Aimbot and Silent Aim only work while you hold a gun",
     "   • Reach Expander (melee): hit players from further away when you swing a tool, with a range slider and Team Check",
     "",
+    "🆕 NEW IN 3.1",
+    "   • Mods > God Mode: one \"God Mode options\" dropdown with ticks (No death, Touch immunity, Laser immunity, Kill parts off); the main switch stays",
+    "   • Dropdowns can now pick several items (ticks, the list stays open)",
+    "   • Info has a third sub-tab, Tools: Admin Detector, Exploiter Detector and ED AI Check moved there",
+    "   • Library > Notes: write, save and delete your own notes",
+    "   • Auto Walk panel is simpler: REC, PLAY, PAUSE, STOP, LOOP, REV, a time slider, and EDIT, MAP, OPTIONS, CLEAR (the extra switches are under OPTIONS)",
+    "   • Auto Walk: STOP keeps your place and PLAY goes on from there. The path line is drawn live while you record",
+    "   • Auto Walk PLAY FROM START or PLAY FROM NEAREST (starts at the point of the line closest to you), and a GUIDE button that explains everything",
+    "   • Auto Walk editor has colored buttons (A, B, GO, ADD, CUT, KEEP, DEL, SAVE, RELOAD) and an ADD button to record on from the end",
+    "   • Auto Walk marks: in EDIT tap MARK at a good place (blue line on the slider), jump between marks with < MARK and MARK >, and start from the slider with PLAY FROM SLIDER",
+    "   • Auto Walk share code: Copy my code and Import code (Travel > Auto Walk > Saved walks) to give a recording to a friend as plain text. Exact frames are not shared",
+    "   • The update pop-up can show what is new in the new version",
+    "   • Join from the Users list tells you why it failed, and copies the join link when Roblox blocks a map of another creator",
+    "   • Auto Walk: the path line changes colour with height (green normal, red jump or going up, blue falling), a Minimap (MAP) shows the path from above, and EDIT opens a slider over the whole recording (minutes:seconds). The slider can move your character along or only when you let go. Mark A and B, then KEEP or DEL that part, or CUT before or after the slider, and SAVE",
+    "   • Auto Walk can record for 2 hours, or without limit when UNLIM is on",
+    "   • Aimbot circle turns green when it has a target. Hitbox no longer stops for everyone when one player breaks, and it comes back after a respawn",
+    "   • Teleport, Spectate and Follow to a far player or NPC: the hub goes to the last place it saw them, waits for the map to load and looks again (with a loading message)",
+    "   • The floating button has a new start place and the DaffzHub hub talks to the server less often",
+    "   • Cleaner containers: card borders are no longer cut at the sides, top and bottom; sub-tabs share one look",
+    "[Staff]    • Admin: Block, Limit and the 3rd Warning need the Owner (Requests tab). Admin limits are 1 hour, 1 day or 7 days, never permanent",
+    "[Staff]    • Owner: Limit a player's Message or ChatBot (permanent allowed), accept or reject requests, Add now (admin without an invitation)",
+    "[Staff]    • Kick has a 120 second wait for Admins (the server checks it too)",
+    "[Staff]    • Daffz-monitor: Telegram notices for tickets, feedback, reports and appeals, with switches",
+    "",
     "🆕 NEW IN 3.0",
     "   • Mods: Dash (draggable button), Vehicle Fly (under Fly, follows the camera, UP/DOWN buttons),",
     "     Vehicle Speed, Camera Noclip, Keep Map Loaded, Remote Spy, Auto Reconnect, Gravity, Auto Click",
@@ -45389,8 +46350,8 @@ featureItems = {
     "",
     "🛡 STAFF PANEL (Setting tab, only Owner and Admin see it)",
     "   • Owner: add or remove admins (invitation with Accept), kick with a message, block with a date and time, warn, announce, switch Message / Online / Control Player off, staff log, answer block appeals",
-    "   • Admin: block, warn, announce to their own server, kick up to 3 times per 24 hours (the panel shows how many are left)",
-    "   • Warnings: 3 warnings give an automatic 1 day block. A blocked person sees the reason and the end time and can send one appeal",
+    "   • Admin: ask the Owner to block, warn, announce to their own server, kick up to 3 times per 24 hours (the panel shows how many are left)",
+    "   • Warnings: 3 warnings give a 1 day block (from an Admin it waits for the Owner). A blocked person sees the reason and the end time and can send one appeal",
     "",
     "⚙️ SETTING TAB",
     "   • Instant Prompt toggle (fires a held prompt at once)",
@@ -45423,6 +46384,8 @@ featureItems = {
 
 local featureLabel
 for i, text in ipairs(featureItems) do
+local staffOnly = string.sub(text, 1, 8) == "[Staff] "
+if staffOnly then text = string.sub(text, 9) end
 featureLabel = Instance.new("TextLabel", FeaturesScroll)
     featureLabel.Size = UDim2.new(1, 0, 0, text == "" and 10 or 18)
     featureLabel.BackgroundTransparency = 1
@@ -45432,6 +46395,7 @@ featureLabel = Instance.new("TextLabel", FeaturesScroll)
     featureLabel.TextColor3 = text:match("•") and Color3.fromRGB(200,200,200) or Color3.fromRGB(255,200,0)
     featureLabel.TextXAlignment = Enum.TextXAlignment.Left
     featureLabel.TextWrapped = true
+    if staffOnly then DHStaffGate.Add(featureLabel) end
 end
 
 -- THANK YOU MESSAGE
@@ -46586,9 +47550,9 @@ function DHLib.BuildBar()
     bar.Position = UDim2.new(0, 8, 0, 5)
     bar.BackgroundTransparency = 1
     DHLib.Pills = {}
-    local defs = {{"library", "Library"}, {"online", "Online"}, {"editor", "Editor"}}
+    local defs = {{"library", "Library"}, {"online", "Online"}, {"editor", "Editor"}, {"notes", "Notes"}}
     for i, d in ipairs(defs) do
-        local b = DHLib.Btn(bar, d[2], Color3.fromRGB(28, 28, 28), UDim2.new(0, 80, 0, 26), UDim2.new(0, (i - 1) * 86, 0, 1), nil, 12)
+        local b = DHLib.Btn(bar, d[2], Color3.fromRGB(28, 28, 28), UDim2.new(0, 74, 0, 26), UDim2.new(0, (i - 1) * 78, 0, 1), nil, 12)
         Instance.new("UICorner", b).CornerRadius = UDim.new(1, 0)
         b.MouseButton1Click:Connect(function() DHLib.Show(d[1]) end)
         DHLib.Pills[d[1]] = b
@@ -46599,12 +47563,211 @@ function DHLib.BuildBar()
     DHLib.AddBtn.MouseButton1Click:Connect(DHLib.AddPopup)
 end
 
+
+-- ================================================
+-- NOTES (Keep): your own short notes, a sub-tab of Library. Saved in a file (Daffzhub_file/Notes.json) when the executor can write files.
+-- ================================================
+DHNotes = {List = {}, Dir = "Daffzhub_file", File = "Daffzhub_file/Notes.json"}
+function DHNotes.CanFile()
+    return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+end
+function DHNotes.Load()
+    DHNotes.List = {}
+    if not DHNotes.CanFile() then return end
+    pcall(function()
+        if isfile(DHNotes.File) then
+            local t = game:GetService("HttpService"):JSONDecode(readfile(DHNotes.File))
+            if type(t) == "table" then
+                for _, n in ipairs(t) do
+                    if type(n) == "table" then DHNotes.List[#DHNotes.List + 1] = {title = tostring(n.title or ""), text = tostring(n.text or ""), t = tonumber(n.t) or 0} end
+                end
+            end
+        end
+    end)
+end
+function DHNotes.Save()
+    if not DHNotes.CanFile() then return false end
+    return (pcall(function()
+        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(DHNotes.Dir) then makefolder(DHNotes.Dir) end
+        writefile(DHNotes.File, game:GetService("HttpService"):JSONEncode(DHNotes.List))
+    end))
+end
+function DHNotes.Build(parent)
+    DHNotes.Load()
+    local G, GR = Color3.fromRGB(35, 160, 90), Color3.fromRGB(45, 45, 45)
+    local page = Instance.new("Frame", parent)
+    page.Name = "NotesPage"
+    page.Size = UDim2.new(1, 0, 1, 0)
+    page.BackgroundTransparency = 1
+    page.Visible = false
+    local hint = Instance.new("TextLabel", page)
+    hint.Size = UDim2.new(1, -120, 0, 24)
+    hint.Position = UDim2.new(0, 10, 0, 2)
+    hint.BackgroundTransparency = 1
+    hint.Font = Enum.Font.Gotham
+    hint.TextSize = 11
+    hint.TextColor3 = Color3.fromRGB(150, 150, 150)
+    hint.TextXAlignment = Enum.TextXAlignment.Left
+    hint.Text = DHNotes.CanFile() and "Your notes (saved on this device)" or "Your notes (this executor cannot save files: lost on close)"
+    local newB = Instance.new("TextButton", page)
+    newB.Size = UDim2.new(0, 100, 0, 26)
+    newB.Position = UDim2.new(1, -110, 0, 1)
+    newB.BackgroundColor3 = G
+    newB.Text = "+ New note"
+    newB.Font = Enum.Font.GothamBold
+    newB.TextSize = 12
+    newB.TextColor3 = Color3.new(1, 1, 1)
+    Instance.new("UICorner", newB).CornerRadius = UDim.new(0, 8)
+    local list = Instance.new("ScrollingFrame", page)
+    list.Position = UDim2.new(0, 8, 0, 32)
+    list.Size = UDim2.new(1, -16, 1, -36)
+    list.BackgroundTransparency = 1
+    list.BorderSizePixel = 0
+    list.ScrollBarThickness = 2
+    list.CanvasSize = UDim2.new(0, 0, 0, 0)
+    local lay = Instance.new("UIListLayout", list)
+    lay.Padding = UDim.new(0, 6)
+    lay.SortOrder = Enum.SortOrder.LayoutOrder
+    lay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() list.CanvasSize = UDim2.new(0, 0, 0, lay.AbsoluteContentSize.Y + 12) end)
+    -- the editor (covers the list)
+    local ed = Instance.new("Frame", page)
+    ed.Size = UDim2.new(1, -16, 1, -8)
+    ed.Position = UDim2.new(0, 8, 0, 4)
+    ed.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+    ed.BorderSizePixel = 0
+    ed.Visible = false
+    ed.ZIndex = 10
+    Instance.new("UICorner", ed).CornerRadius = UDim.new(0, 10)
+    local es = Instance.new("UIStroke", ed)
+    es.Color = Color3.fromRGB(55, 55, 55)
+    local function box(y, h, multi, ph)
+        local t = Instance.new("TextBox", ed)
+        t.Position = UDim2.new(0, 8, 0, y)
+        t.Size = UDim2.new(1, -16, 0, h)
+        t.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
+        t.BorderSizePixel = 0
+        t.Font = Enum.Font.Gotham
+        t.TextSize = 13
+        t.TextColor3 = Color3.new(1, 1, 1)
+        t.PlaceholderText = ph
+        t.PlaceholderColor3 = Color3.fromRGB(120, 120, 120)
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.TextYAlignment = multi and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center
+        t.MultiLine = multi
+        t.TextWrapped = multi
+        t.ClearTextOnFocus = false
+        t.ZIndex = 11
+        Instance.new("UICorner", t).CornerRadius = UDim.new(0, 8)
+        local pd = Instance.new("UIPadding", t)
+        pd.PaddingLeft = UDim.new(0, 8) pd.PaddingRight = UDim.new(0, 8) pd.PaddingTop = UDim.new(0, 6)
+        return t
+    end
+    local tBox = box(8, 30, false, "Title")
+    local bBox = box(44, 130, true, "Write your note here")
+    local cur
+    local function abtn(text, col, x, w, fn)
+        local b = Instance.new("TextButton", ed)
+        b.Size = UDim2.new(0, w, 0, 28)
+        b.Position = UDim2.new(0, x, 0, 182)
+        b.BackgroundColor3 = col
+        b.Text = text
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 12
+        b.TextColor3 = Color3.new(1, 1, 1)
+        b.ZIndex = 11
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+        b.MouseButton1Click:Connect(fn)
+        return b
+    end
+    local render
+    local delB
+    local delArm = 0
+    local function close() ed.Visible = false cur = nil delArm = 0 delB.Text = "Delete" render() end
+    abtn("Save", G, 8, 80, function()
+        local title, text = tBox.Text, bBox.Text
+        if title == "" and text == "" then close() return end
+        if title == "" then title = string.sub(text, 1, 24) end
+        if cur then
+            cur.title, cur.text, cur.t = title, text, os.time()
+        else
+            table.insert(DHNotes.List, 1, {title = title, text = text, t = os.time()})
+        end
+        DHNotes.Save()
+        close()
+    end)
+    abtn("Cancel", GR, 96, 80, close)
+    delB = abtn("Delete", Color3.fromRGB(150, 45, 45), 184, 80, function()
+        if not cur then close() return end
+        if os.clock() - delArm > 3 then delArm = os.clock() delB.Text = "Sure?" return end   -- 2 taps: no deleting by accident
+        for i, n in ipairs(DHNotes.List) do if n == cur then table.remove(DHNotes.List, i) break end end
+        DHNotes.Save()
+        close()
+    end)
+    local function open(n)
+        cur = n
+        tBox.Text = n and n.title or ""
+        bBox.Text = n and n.text or ""
+        delB.Visible = n ~= nil
+        ed.Visible = true
+    end
+    newB.MouseButton1Click:Connect(function() open(nil) end)
+    render = function()
+        for _, c in ipairs(list:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+        if #DHNotes.List == 0 then
+            local e = Instance.new("TextLabel", list)
+            e.Size = UDim2.new(1, 0, 0, 40)
+            e.BackgroundTransparency = 1
+            e.Font = Enum.Font.Gotham
+            e.TextSize = 12
+            e.TextColor3 = Color3.fromRGB(150, 150, 150)
+            e.Text = "No notes yet. Tap + New note."
+        end
+        for i, n in ipairs(DHNotes.List) do
+            local row = DHUI.Card(list, UDim2.new(1, 0, 0, 54), i)
+            local nm = Instance.new("TextLabel", row)
+            nm.Size = UDim2.new(1, -80, 0, 18)
+            nm.Position = UDim2.new(0, 10, 0, 7)
+            nm.BackgroundTransparency = 1
+            nm.Text = n.title
+            nm.Font = Enum.Font.GothamBold
+            nm.TextSize = 13
+            nm.TextColor3 = Color3.new(1, 1, 1)
+            nm.TextXAlignment = Enum.TextXAlignment.Left
+            nm.TextTruncate = Enum.TextTruncate.AtEnd
+            local pv = Instance.new("TextLabel", row)
+            pv.Size = UDim2.new(1, -80, 0, 18)
+            pv.Position = UDim2.new(0, 10, 0, 28)
+            pv.BackgroundTransparency = 1
+            pv.Text = (string.gsub(n.text, "%s+", " "))
+            pv.Font = Enum.Font.Gotham
+            pv.TextSize = 11
+            pv.TextColor3 = Color3.fromRGB(150, 150, 150)
+            pv.TextXAlignment = Enum.TextXAlignment.Left
+            pv.TextTruncate = Enum.TextTruncate.AtEnd
+            local ob = Instance.new("TextButton", row)
+            ob.Size = UDim2.new(0, 56, 0, 28)
+            ob.Position = UDim2.new(1, -64, 0.5, -14)
+            ob.BackgroundColor3 = G
+            ob.Text = "Open"
+            ob.Font = Enum.Font.GothamBold
+            ob.TextSize = 12
+            ob.TextColor3 = Color3.new(1, 1, 1)
+            Instance.new("UICorner", ob).CornerRadius = UDim.new(0, 8)
+            ob.MouseButton1Click:Connect(function() open(n) end)
+        end
+    end
+    DHNotes.Render = render
+    render()
+    return page
+end
+
 function DHLib.Show(sub)
     if sub then DHLib.Sub = sub end
     local s = DHLib.Sub
     if DHLib.Page then DHLib.Page.Visible = (s == "library") end
     if SearchContent then SearchContent.Visible = (s == "online") end
     if EditorContent then EditorContent.Visible = (s == "editor") end
+    if DHNotes and DHNotes.Page then DHNotes.Page.Visible = (s == "notes") end
     for k, b in pairs(DHLib.Pills) do
         local on = (k == s)
         b.BackgroundColor3 = on and Color3.fromRGB(255, 200, 0) or Color3.fromRGB(28, 28, 28)
@@ -46641,6 +47804,7 @@ function DHLib.Build()
     DHLib.BuildEditor()
     DHLib.BuildConsole()
     DHLib.Lines()
+    pcall(function() DHNotes.Page = DHNotes.Build(A) end)
     DHLib.Show("library")
 end
 
@@ -50609,7 +51773,20 @@ DHX.GREEN = Color3.fromRGB(35, 160, 90)
 
 function DHX.Try(name, fn)
     local ok, err = pcall(fn)
-    if not ok then pcall(function() DHLog.Add("error", "NEW " .. name .. ": " .. tostring(err)) end) end
+    if not ok then
+        local msg = tostring(err)
+        if string.find(msg, "not found", 1, true) and not string.find(msg, "retry", 1, true) then
+            -- 3.1: a part of the window was not built yet (or the hub is half built). Wait a moment and try once more.
+            task.spawn(function()
+                task.wait(2.5)
+                if not (ScreenGui and ScreenGui.Parent) then return end   -- the hub is gone: nothing to log
+                local ok2, err2 = pcall(fn)
+                if not ok2 then pcall(function() DHLog.Add("error", "NEW " .. name .. " (retry): " .. tostring(err2)) end) end
+            end)
+            return false
+        end
+        pcall(function() DHLog.Add("error", "NEW " .. name .. ": " .. msg) end)
+    end
     return ok
 end
 
@@ -50878,6 +52055,11 @@ function DHX.MoveRows(from, h1, h2, to)
         if c:IsA("TextLabel") and c.Text == h2 and not b then b = c.LayoutOrder end
     end
     if not a then error("section " .. h1 .. " not found") end
+    if not b then   -- 3.1: the end header is gone: stop at the next section header instead of taking everything below
+        for _, c in ipairs(from:GetChildren()) do
+            if c:IsA("TextLabel") and c.LayoutOrder > a and (not b or c.LayoutOrder < b) then b = c.LayoutOrder end
+        end
+    end
     local list = {}
     for _, c in ipairs(from:GetChildren()) do
         if c:IsA("GuiObject") and c.LayoutOrder >= a and (not b or c.LayoutOrder < b) then list[#list + 1] = c end
@@ -51723,8 +52905,66 @@ end
 -- AUTO WALK MARKERS (start, end and path dots, like a desync marker)
 -- ================================================
 DHX.Walk = {Show = true, TP = false}
+-- colour of every recorded point: green normal, red jump / up, blue falling; smoothed so the colour fades from one to the other
+function DHX.WalkCols(rec)
+    local GREEN, RED, BLUE = Color3.fromRGB(40, 255, 110), Color3.fromRGB(255, 70, 70), Color3.fromRGB(70, 140, 255)
+    local out, col = {}, GREEN
+    out[1] = GREEN
+    for i = 2, #rec do
+        local e, pe = rec[i], rec[i - 1]
+        local dt = math.max(0.02, (e.t or 0) - (pe.t or 0))
+        local vy = (e.p.Y - pe.p.Y) / dt
+        local target = GREEN
+        if e.st == "jump" or vy > 4 then target = RED elseif vy < -9 then target = BLUE end
+        col = col:Lerp(target, 0.3)
+        out[i] = col
+    end
+    return out
+end
+-- 3.1: the rope is drawn WHILE you record, a piece at a time (no waiting, no rebuilding, so it does not flicker)
+function DHX.LiveRopeStart(append)
+    local WK = DHX.Walk
+    local W = DH3.Walk
+    if not append then pcall(DHX.WalkDraw) end
+    local L = {Last = nil, Col = Color3.fromRGB(40, 255, 110), Count = 0}
+    DHX.LiveRope = L
+    if append and W.Rec and #W.Rec > 0 then L.Last = W.Rec[#W.Rec].p end
+    L.Conn = game:GetService("RunService").Heartbeat:Connect(function()
+        if not W.Recording or DHX.LiveRope ~= L then L.Conn:Disconnect() return end
+        if W.RecPaused or not WK.Show then return end
+        local _, hum, root = DH3.Char()
+        if not (root and hum) then return end
+        local pos = root.Position
+        if not L.Last then L.Last = pos return end
+        local d = (pos - L.Last).Magnitude
+        if d < (L.Count > 2500 and 2.5 or 0.7) then return end
+        local f = WK.Folder
+        if not (f and f.Parent) then
+            f = Instance.new("Folder")
+            f.Name = "DH_WalkMarks"
+            f.Parent = workspace.CurrentCamera
+            WK.Folder = f
+        end
+        local vy = root.AssemblyLinearVelocity.Y
+        local target = Color3.fromRGB(40, 255, 110)
+        if vy > 4 or hum:GetState() == Enum.HumanoidStateType.Jumping then target = Color3.fromRGB(255, 70, 70)
+        elseif vy < -9 then target = Color3.fromRGB(70, 140, 255) end
+        L.Col = L.Col:Lerp(target, 0.35)
+        local seg = Instance.new("Part")
+        seg.Anchored, seg.CanCollide, seg.CanQuery, seg.CanTouch = true, false, false, false
+        seg.Material = Enum.Material.Neon
+        seg.Color = L.Col
+        seg.Transparency = 0.15
+        seg.Size = Vector3.new(0.22, 0.22, math.max(d, 0.05))
+        seg.CFrame = CFrame.lookAt((L.Last + pos) / 2, pos)
+        seg.Parent = f
+        L.Last = pos
+        L.Count = L.Count + 1
+    end)
+end
 function DHX.WalkDraw()
     local WK = DHX.Walk
+    if DHX.Mini and DHX.Mini.On then task.defer(function() pcall(DHX.MiniDraw) end) end
     if WK.Folder then WK.Folder:Destroy() WK.Folder = nil end
     local W = DH3.Walk
     if not WK.Show or not W.Rec or #W.Rec < 2 then return end
@@ -51757,7 +52997,8 @@ function DHX.WalkDraw()
         end
     end
     local n = #W.Rec
-    -- the green rope: a thin neon line through every recorded point, at body height
+    local cols = DHX.WalkCols(W.Rec)
+    -- the rope: a thin neon line through every recorded point, at body height. Green = normal, red = jump / going up, blue = falling (with a gradient)
     do
         local gap = n > 900 and 2.5 or 1.2
         local prev = W.Rec[1].p
@@ -51768,7 +53009,7 @@ function DHX.WalkDraw()
                 local seg = Instance.new("Part")
                 seg.Anchored, seg.CanCollide, seg.CanQuery, seg.CanTouch = true, false, false, false
                 seg.Material = Enum.Material.Neon
-                seg.Color = Color3.fromRGB(40, 255, 110)
+                seg.Color = cols[i] or Color3.fromRGB(40, 255, 110)
                 seg.Transparency = 0.15
                 seg.Size = Vector3.new(0.22, 0.22, math.max(d, 0.05))
                 seg.CFrame = CFrame.lookAt((prev + q) / 2, q)
@@ -51782,6 +53023,493 @@ function DHX.WalkDraw()
     dot(W.Rec[1].p - Vector3.new(0, 2.5, 0), 1.6, Color3.fromRGB(60, 220, 120), "START")
     dot(W.Rec[n].p - Vector3.new(0, 2.5, 0), 1.6, Color3.fromRGB(255, 80, 80), "END")
 end
+
+-- ================================================
+-- 3.1 AUTO WALK MINIMAP: the recorded path seen from above (north = up), same colours as the rope. A white dot is you.
+-- ================================================
+DHX.Mini = {Size = 170, On = false}
+function DHX.MiniBuild()
+    local M = DHX.Mini
+    if M.Frame and M.Frame.Parent then return M.Frame end
+    local P = Instance.new("Frame")
+    P.Name = "DH_AutoWalkMap"
+    P:SetAttribute("DHKeep", true)
+    P.Size = UDim2.new(0, M.Size, 0, M.Size + 22)
+    P.Position = UDim2.new(1, -M.Size - 10, 0, 70)
+    P.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
+    P.BackgroundTransparency = 0.05
+    P.BorderSizePixel = 0
+    P.ZIndex = 20
+    Instance.new("UICorner", P).CornerRadius = UDim.new(0, 10)
+    local ps = Instance.new("UIStroke", P)
+    ps.Color = Color3.fromRGB(35, 160, 90)
+    ps.Thickness = 1.5
+    local t = Instance.new("TextLabel", P)
+    t.Size = UDim2.new(1, -10, 0, 20)
+    t.Position = UDim2.new(0, 8, 0, 0)
+    t.BackgroundTransparency = 1
+    t.Text = "AUTO WALK MAP"
+    t.Font = Enum.Font.GothamBold
+    t.TextSize = 11
+    t.TextColor3 = Color3.fromRGB(47, 224, 122)
+    t.TextXAlignment = Enum.TextXAlignment.Left
+    t.ZIndex = 21
+    local cv = Instance.new("Frame", P)
+    cv.Name = "Canvas"
+    cv.Position = UDim2.new(0, 4, 0, 20)
+    cv.Size = UDim2.new(1, -8, 0, M.Size - 4)
+    cv.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
+    cv.BorderSizePixel = 0
+    cv.ClipsDescendants = true
+    cv.ZIndex = 21
+    Instance.new("UICorner", cv).CornerRadius = UDim.new(0, 8)
+    local me = Instance.new("Frame", cv)
+    me.Name = "Me"
+    me.Size = UDim2.new(0, 8, 0, 8)
+    me.AnchorPoint = Vector2.new(0.5, 0.5)
+    me.BackgroundColor3 = Color3.new(1, 1, 1)
+    me.BorderSizePixel = 0
+    me.ZIndex = 30
+    Instance.new("UICorner", me).CornerRadius = UDim.new(1, 0)
+    DHDrag.Attach(P, {Drag = true})
+    DHDrag.Attach(t, {Drag = true, target = P})
+    P.Visible = false
+    P.Parent = DHX.LowGui()
+    M.Frame, M.Canvas, M.Me = P, cv, me
+    task.spawn(function()
+        while P.Parent do
+            task.wait(0.15)
+            if P.Visible and M.Map then
+                local char = game:GetService("Players").LocalPlayer.Character
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                if root then
+                    local x, y = M.Map(root.Position)
+                    me.Position = UDim2.new(0, math.clamp(x, 3, cv.AbsoluteSize.X - 3), 0, math.clamp(y, 3, cv.AbsoluteSize.Y - 3))
+                end
+            end
+        end
+    end)
+    return P
+end
+function DHX.MiniDraw()
+    local M = DHX.Mini
+    if not (M.Frame and M.Frame.Parent) then return end
+    local cv = M.Canvas
+    for _, c in ipairs(cv:GetChildren()) do
+        if c:IsA("GuiObject") and c.Name ~= "Me" then c:Destroy() end
+    end
+    local W = DH3.Walk
+    local rec = W.Rec
+    if not rec or #rec < 2 then M.Map = nil return end
+    local minX, maxX, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge
+    for _, e in ipairs(rec) do
+        local p = e.p
+        if p.X < minX then minX = p.X end
+        if p.X > maxX then maxX = p.X end
+        if p.Z < minZ then minZ = p.Z end
+        if p.Z > maxZ then maxZ = p.Z end
+    end
+    local sz = cv.AbsoluteSize
+    local w, h = math.max(sz.X, 40), math.max(sz.Y, 40)
+    local pad = 10
+    local rx, rz = math.max(maxX - minX, 1), math.max(maxZ - minZ, 1)
+    local sc = math.min((w - 2 * pad) / rx, (h - 2 * pad) / rz)
+    local offX = (w - rx * sc) / 2
+    local offY = (h - rz * sc) / 2
+    M.Map = function(pos) return offX + (pos.X - minX) * sc, offY + (pos.Z - minZ) * sc end
+    local cols = DHX.WalkCols(rec)
+    local n = #rec
+    local step = math.max(1, math.floor(n / 220))
+    local px, py = M.Map(rec[1].p)
+    local i = 1 + step
+    while i <= n do
+        local e = rec[i]
+        local qx, qy = M.Map(e.p)
+        local dx, dy = qx - px, qy - py
+        local len = math.sqrt(dx * dx + dy * dy)
+        if len >= 1 then
+            local ln = Instance.new("Frame", cv)
+            ln.AnchorPoint = Vector2.new(0.5, 0.5)
+            ln.Size = UDim2.new(0, len + 1, 0, 2)
+            ln.Position = UDim2.new(0, (px + qx) / 2, 0, (py + qy) / 2)
+            ln.Rotation = math.deg(math.atan2(dy, dx))
+            ln.BackgroundColor3 = cols[i] or Color3.fromRGB(40, 255, 110)
+            ln.BorderSizePixel = 0
+            ln.ZIndex = 22
+            px, py = qx, qy
+        end
+        if i == n then break end
+        i = math.min(i + step, n)
+    end
+    local function dot(pos, col)
+        local x, y = M.Map(pos)
+        local d = Instance.new("Frame", cv)
+        d.AnchorPoint = Vector2.new(0.5, 0.5)
+        d.Size = UDim2.new(0, 9, 0, 9)
+        d.Position = UDim2.new(0, x, 0, y)
+        d.BackgroundColor3 = col
+        d.BorderSizePixel = 0
+        d.ZIndex = 25
+        Instance.new("UICorner", d).CornerRadius = UDim.new(1, 0)
+    end
+    dot(rec[1].p, Color3.fromRGB(60, 220, 120))
+    dot(rec[n].p, Color3.fromRGB(255, 80, 80))
+end
+function DHX.MiniSet(on)
+    local M = DHX.Mini
+    M.On = on
+    if on then
+        DHX.MiniBuild().Visible = true
+        task.defer(function() pcall(DHX.MiniDraw) end)
+    elseif M.Frame then
+        M.Frame.Visible = false
+    end
+end
+
+-- ================================================
+-- 3.1 AUTO WALK EDITOR: a slider over the whole recording (minutes:seconds). Your character can follow the slider, or jump there when you let go.
+-- A and B marks give a part of the recording: KEEP A-B keeps only it, DEL A-B removes it. CUT< deletes everything before the slider, CUT> everything after.
+-- ================================================
+DH3.WEd = {Follow = true}
+function DH3.WTimeFmt(t)
+    t = math.max(0, t or 0)
+    return string.format("%d:%02d", math.floor(t / 60), math.floor(t) % 60)
+end
+function DH3.WPosAt(T)
+    local W = DH3.Walk
+    local arr = (W.Fr and #W.Fr > 2) and W.Fr or W.Rec
+    if not arr or #arr == 0 then return nil end
+    local lo, hi = 1, #arr
+    while lo < hi do
+        local mid = math.floor((lo + hi + 1) / 2)
+        if (arr[mid].t or 0) <= T then lo = mid else hi = mid - 1 end
+    end
+    local e = arr[lo]
+    if e.cf then return e.cf end
+    return CFrame.new(e.p)
+end
+function DH3.WTpTo(T)
+    local cf = DH3.WPosAt(T)
+    if not cf then return end
+    local char = game:GetService("Players").LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    root.CFrame = cf + Vector3.new(0, 0.5, 0)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+end
+function DH3.WDel(a, b)
+    local W = DH3.Walk
+    if W.Recording or W.Playing then DH3.Status("AW", "Status: stop first", Color3.fromRGB(255, 160, 80)) return false end
+    if b < a then a, b = b, a end
+    local gapT = b - a
+    local function run(src)
+        local out = {}
+        for _, e in ipairs(src or {}) do
+            local t = e.t or 0
+            if t < a then out[#out + 1] = e
+            elseif t > b then e.t = t - gapT out[#out + 1] = e end
+        end
+        return out
+    end
+    local r, f = run(W.Rec), run(W.Fr)
+    if #r < 2 then DH3.Status("AW", "Status: that would leave nothing, so nothing was deleted", Color3.fromRGB(255, 160, 80)) return false end
+    do
+        local nm = {}
+        for _, m in ipairs(W.Marks or {}) do
+            if m.t < a then nm[#nm + 1] = {t = m.t}
+            elseif m.t > b then nm[#nm + 1] = {t = m.t - gapT} end
+        end
+        W.Marks = nm
+    end
+    W.Rec, W.Fr = r, f
+    DH3.Status("AW", "Status: deleted " .. DH3.WTimeFmt(gapT) .. ". " .. #r .. " points left")
+    if DHX.WalkDraw then pcall(DHX.WalkDraw) end
+    return true
+end
+function DH3.WEditBuild()
+    local E = DH3.WEd
+    if E.Panel and E.Panel.Parent then return E.Panel end
+    local UIS = game:GetService("UserInputService")
+    local P = Instance.new("Frame")
+    P.Name = "DH_AutoWalkEditor"
+    P:SetAttribute("DHKeep", true)
+    P.Size = UDim2.new(0, 300, 0, 236)
+    local vs = workspace.CurrentCamera.ViewportSize
+    P.Position = UDim2.new(0, math.floor(vs.X / 2 - 150), 0, 52)
+    P.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+    P.BackgroundTransparency = 0.05
+    P.BorderSizePixel = 0
+    P.ZIndex = 20
+    Instance.new("UICorner", P).CornerRadius = UDim.new(0, 10)
+    local ps = Instance.new("UIStroke", P)
+    ps.Color = Color3.fromRGB(35, 160, 90)
+    ps.Thickness = 1.5
+    local title = Instance.new("TextLabel", P)
+    title.Size = UDim2.new(1, -40, 0, 24)
+    title.Position = UDim2.new(0, 10, 0, 0)
+    title.BackgroundTransparency = 1
+    title.Text = "EDIT RECORDING"
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 11
+    title.TextColor3 = Color3.fromRGB(47, 224, 122)
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.ZIndex = 21
+    DHDrag.Attach(title, {Drag = true, target = P})
+    local close = Instance.new("TextButton", P)
+    close.Size = UDim2.new(0, 22, 0, 20)
+    close.Position = UDim2.new(1, -26, 0, 2)
+    close.BackgroundColor3 = Color3.fromRGB(120, 40, 40)
+    close.BorderSizePixel = 0
+    close.Text = "X"
+    close.Font = Enum.Font.GothamBold
+    close.TextSize = 11
+    close.TextColor3 = Color3.new(1, 1, 1)
+    close.ZIndex = 22
+    Instance.new("UICorner", close).CornerRadius = UDim.new(0, 6)
+    -- slider
+    local track = Instance.new("Frame", P)
+    track.Position = UDim2.new(0, 12, 0, 40)
+    track.Size = UDim2.new(1, -24, 0, 14)
+    track.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+    track.BorderSizePixel = 0
+    track.Active = true
+    track.ZIndex = 21
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+    local range = Instance.new("Frame", track)
+    range.BackgroundColor3 = Color3.fromRGB(220, 160, 30)
+    range.BackgroundTransparency = 0.35
+    range.BorderSizePixel = 0
+    range.Size = UDim2.new(0, 0, 1, 0)
+    range.ZIndex = 22
+    range.Visible = false
+    local fill = Instance.new("Frame", track)
+    fill.BackgroundColor3 = Color3.fromRGB(35, 160, 90)
+    fill.BorderSizePixel = 0
+    fill.Size = UDim2.new(0, 0, 1, 0)
+    fill.ZIndex = 23
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+    local thumb = Instance.new("Frame", track)
+    thumb.AnchorPoint = Vector2.new(0.5, 0.5)
+    thumb.Size = UDim2.new(0, 20, 0, 20)
+    thumb.Position = UDim2.new(0, 0, 0.5, 0)
+    thumb.BackgroundColor3 = Color3.new(1, 1, 1)
+    thumb.BorderSizePixel = 0
+    thumb.ZIndex = 25
+    Instance.new("UICorner", thumb).CornerRadius = UDim.new(1, 0)
+    local function mark(col)
+        local m = Instance.new("Frame", track)
+        m.AnchorPoint = Vector2.new(0.5, 0.5)
+        m.Size = UDim2.new(0, 3, 0, 22)
+        m.BackgroundColor3 = col
+        m.BorderSizePixel = 0
+        m.ZIndex = 24
+        m.Visible = false
+        return m
+    end
+    local mA, mB = mark(Color3.fromRGB(255, 200, 60)), mark(Color3.fromRGB(255, 120, 60))
+    local ticks = {}
+    local lbl = Instance.new("TextLabel", P)
+    lbl.Position = UDim2.new(0, 12, 0, 60)
+    lbl.Size = UDim2.new(1, -24, 0, 16)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 11
+    lbl.TextColor3 = Color3.new(1, 1, 1)
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.ZIndex = 21
+    -- state
+    E.T, E.A, E.B = 0, nil, nil
+    local function total() return math.max(0.1, DH3.WLast()) end
+    local function refresh()
+        local tot = total()
+        E.T = math.clamp(E.T, 0, tot)
+        local r = E.T / tot
+        thumb.Position = UDim2.new(r, 0, 0.5, 0)
+        fill.Size = UDim2.new(r, 0, 1, 0)
+        mA.Visible, mB.Visible = E.A ~= nil, E.B ~= nil
+        for _, tk in ipairs(ticks) do tk:Destroy() end
+        ticks = {}
+        for _, mt in ipairs(DH3.Walk.Marks or {}) do
+            local tk = Instance.new("Frame", track)
+            tk.AnchorPoint = Vector2.new(0.5, 0.5)
+            tk.Size = UDim2.new(0, 3, 0, 18)
+            tk.Position = UDim2.new(math.clamp(mt.t / tot, 0, 1), 0, 0.5, 0)
+            tk.BackgroundColor3 = Color3.fromRGB(80, 160, 255)
+            tk.BorderSizePixel = 0
+            tk.ZIndex = 24
+            ticks[#ticks + 1] = tk
+        end
+        if E.A then mA.Position = UDim2.new(math.clamp(E.A / tot, 0, 1), 0, 0.5, 0) end
+        if E.B then mB.Position = UDim2.new(math.clamp(E.B / tot, 0, 1), 0, 0.5, 0) end
+        if E.A and E.B then
+            local a, b = math.min(E.A, E.B) / tot, math.max(E.A, E.B) / tot
+            range.Visible = true
+            range.Position = UDim2.new(a, 0, 0, 0)
+            range.Size = UDim2.new(math.max(b - a, 0.002), 0, 1, 0)
+        else
+            range.Visible = false
+        end
+        lbl.Text = DH3.WTimeFmt(E.T) .. " / " .. DH3.WTimeFmt(tot) .. (E.A and ("   A " .. DH3.WTimeFmt(E.A)) or "") .. (E.B and ("   B " .. DH3.WTimeFmt(E.B)) or "") .. ((#(DH3.Walk.Marks or {}) > 0) and ("   marks " .. #DH3.Walk.Marks) or "")
+        -- a yellow ball shows the place of the slider in the world
+        local cf = DH3.WPosAt(E.T)
+        if cf then
+            if not (E.Ball and E.Ball.Parent) then
+                local b = Instance.new("Part")
+                b.Name = "DH_EditMark"
+                b.Anchored, b.CanCollide, b.CanQuery, b.CanTouch = true, false, false, false
+                b.Shape = Enum.PartType.Ball
+                b.Material = Enum.Material.Neon
+                b.Color = Color3.fromRGB(255, 220, 60)
+                b.Size = Vector3.new(1.8, 1.8, 1.8)
+                b.Transparency = 0.2
+                b.Parent = workspace.CurrentCamera
+                E.Ball = b
+            end
+            E.Ball.Position = cf.Position - Vector3.new(0, 2.5, 0)
+        end
+    end
+    E.Refresh = refresh
+    local dragging, lastTp = nil, 0
+    local function setFrom(x, tp)
+        local r = math.clamp((x - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1)
+        E.T = r * total()
+        refresh()
+        if tp and os.clock() - lastTp > 0.08 then lastTp = os.clock() DH3.WTpTo(E.T) end
+    end
+    track.InputBegan:Connect(function(i)
+        if dragging then return end
+        if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+            if DH3.Walk.Playing or DH3.Walk.Recording then DH3.Status("AW", "Status: stop first, then edit", Color3.fromRGB(255, 160, 80)) return end
+            dragging = i
+            setFrom(i.Position.X, E.Follow)
+        end
+    end)
+    local c1 = UIS.InputChanged:Connect(function(i)
+        if not dragging then return end
+        if i == dragging or (dragging.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement) then
+            setFrom(i.Position.X, E.Follow)
+        end
+    end)
+    local c2 = UIS.InputEnded:Connect(function(i)
+        if not dragging then return end
+        if i == dragging or (dragging.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseButton1) then
+            dragging = nil
+            if not E.Follow then DH3.WTpTo(E.T) end   -- Follow OFF: you move only after the slider stops
+        end
+    end)
+    -- buttons
+    local btns = {}
+    local function mk(key, text, col, row, w, fn, colr)
+        local b = Instance.new("TextButton", P)
+        b.Size = UDim2.new(0, w, 0, 26)
+        b.Position = UDim2.new(0, 8 + col, 0, 80 + row * 30)
+        b.BackgroundColor3 = colr or Color3.fromRGB(45, 45, 45)
+        b.BorderSizePixel = 0
+        b.Text = text
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 10
+        b.TextColor3 = Color3.new(1, 1, 1)
+        b.ZIndex = 22
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+        b.MouseButton1Click:Connect(function() pcall(fn) end)
+        btns[key] = b
+    end
+    local function edited()
+        E.A, E.B = nil, nil
+        E.T = math.clamp(E.T, 0, total())
+        refresh()
+    end
+    mk("follow", "FOLLOW", 0, 0, 70, function() E.Follow = not E.Follow end)
+    mk("a", "A = here", 74, 0, 70, function() E.A = E.T refresh() end, Color3.fromRGB(200, 140, 30))
+    mk("b", "B = here", 148, 0, 70, function() E.B = E.T refresh() end, Color3.fromRGB(205, 100, 45))
+    mk("play", "GO", 222, 0, 62, function() DH3.WTpTo(E.T) end, Color3.fromRGB(35, 160, 90))
+    mk("cutb", "CUT <", 0, 1, 70, function() if E.T > 0.2 then DH3.WCut(E.T, DH3.WLast() + 1) edited() end end, Color3.fromRGB(150, 100, 190))
+    mk("cuta", "CUT >", 74, 1, 70, function() if E.T < DH3.WLast() - 0.2 then DH3.WCut(0, E.T) edited() end end, Color3.fromRGB(150, 100, 190))
+    mk("keep", "KEEP A-B", 148, 1, 70, function()
+        if E.A and E.B then DH3.WCut(math.min(E.A, E.B), math.max(E.A, E.B)) edited() else DH3.Status("AW", "Status: set A and B first", Color3.fromRGB(255, 160, 80)) end
+    end, Color3.fromRGB(35, 130, 80))
+    mk("del", "DEL A-B", 222, 1, 62, function()
+        if E.A and E.B then DH3.WDel(E.A, E.B) edited() else DH3.Status("AW", "Status: set A and B first", Color3.fromRGB(255, 160, 80)) end
+    end, Color3.fromRGB(175, 50, 50))
+    mk("save", "SAVE", 0, 2, 70, function()
+        local nm = DH3.Walk.LoadedName
+        if nm then DH3.WSave(nm) else DH3.Status("AW", "Status: save it once with a name in the Auto Walk list first", Color3.fromRGB(255, 160, 80)) end
+    end, Color3.fromRGB(50, 110, 200))
+    mk("reload", "RELOAD", 74, 2, 70, function() E.T = 0 edited() end, Color3.fromRGB(60, 120, 150))
+    mk("addm", "ADD", 148, 2, 70, function() DH3.WAdd() end, Color3.fromRGB(35, 160, 90))
+    mk("guide", "GUIDE", 222, 2, 62, function() DH3.AWGuide() end, Color3.fromRGB(50, 110, 200))
+    local function marksSorted()
+        local m = DH3.Walk.Marks
+        if not m then m = {} DH3.Walk.Marks = m end
+        table.sort(m, function(a, b) return a.t < b.t end)
+        return m
+    end
+    mk("mark", "MARK", 0, 3, 70, function()
+        local m = marksSorted()
+        for _, x in ipairs(m) do if math.abs(x.t - E.T) < 0.3 then DH3.Status("AW", "Status: there is a mark here already") return end end
+        m[#m + 1] = {t = E.T}
+        marksSorted()
+        refresh()
+        DH3.Status("AW", "Status: mark added at " .. DH3.WTimeFmt(E.T) .. " (" .. #m .. " marks)")
+    end, Color3.fromRGB(50, 110, 200))
+    mk("mprev", "< MARK", 74, 3, 70, function()
+        local m = marksSorted()
+        for i = #m, 1, -1 do
+            if m[i].t < E.T - 0.05 then E.T = m[i].t refresh() if E.Follow then DH3.WTpTo(E.T) end return end
+        end
+        DH3.Status("AW", "Status: no mark before this")
+    end, Color3.fromRGB(60, 120, 150))
+    mk("mnext", "MARK >", 148, 3, 70, function()
+        local m = marksSorted()
+        for i = 1, #m do
+            if m[i].t > E.T + 0.05 then E.T = m[i].t refresh() if E.Follow then DH3.WTpTo(E.T) end return end
+        end
+        DH3.Status("AW", "Status: no mark after this")
+    end, Color3.fromRGB(60, 120, 150))
+    mk("mdel", "DEL MARK", 222, 3, 62, function()
+        local m = marksSorted()
+        local bi, bd
+        for i, x in ipairs(m) do local d = math.abs(x.t - E.T) if not bd or d < bd then bi, bd = i, d end end
+        if bi and bd < 2 then table.remove(m, bi) refresh() else DH3.Status("AW", "Status: move the slider next to a mark first") end
+    end, Color3.fromRGB(175, 50, 50))
+    mk("phere", "PLAY FROM SLIDER", 0, 4, 284, function()
+        local W = DH3.Walk
+        if W.Playing or W.Recording then DH3.Status("AW", "Status: stop first", Color3.fromRGB(255, 160, 80)) return end
+        W.Cur = W.Reverse and (DH3.WLast() - E.T) or E.T
+        W.CurRec = W.Rec
+        P.Visible = false
+        if E.Ball then E.Ball:Destroy() E.Ball = nil end
+        pcall(function() DHMods.Reg["Auto Walk Play"].Set(true) end)
+    end, Color3.fromRGB(35, 160, 90))
+    task.spawn(function()
+        while P.Parent do
+            btns.follow.BackgroundColor3 = E.Follow and Color3.fromRGB(35, 160, 90) or Color3.fromRGB(45, 45, 45)
+            btns.follow.Text = E.Follow and "FOLLOW ON" or "FOLLOW OFF"
+            task.wait(0.3)
+        end
+    end)
+    close.MouseButton1Click:Connect(function()
+        P.Visible = false
+        if E.Ball then E.Ball:Destroy() E.Ball = nil end
+    end)
+    P.Destroying:Connect(function() c1:Disconnect() c2:Disconnect() if E.Ball then E.Ball:Destroy() end end)
+    P.Parent = DHX.LowGui()
+    E.Panel = P
+    refresh()
+    return P
+end
+function DH3.WEditOpen()
+    local W = DH3.Walk
+    if #(W.Rec or {}) < 2 then DH3.Status("AW", "Status: nothing to edit yet. Record, or open a saved walk (Use)", Color3.fromRGB(255, 160, 80)) return end
+    if W.Playing or W.Recording then DH3.Status("AW", "Status: stop first, then edit", Color3.fromRGB(255, 160, 80)) return end
+    local P = DH3.WEditBuild()
+    P.Visible = true
+    DH3.WEd.T, DH3.WEd.A, DH3.WEd.B = ((W.CurRec == W.Rec) and (W.Cur or 0) or 0), nil, nil
+    DH3.WEd.Refresh()
+end
+
+
 -- Auto Walk Play: first goes to the start point by itself (walks, or teleports when that option is ON), then plays the path
 function DHX.WalkGoStart()
     local W = DH3.Walk
@@ -51983,7 +53711,8 @@ function DH3.WSave(name)
     if #W.Rec < 2 then DH3.Status("AW", "Status: nothing recorded yet") return false end
     if not DH3.WOk() then DH3.Status("AW", "Status: your executor cannot save files") return false end
     local function r3(x) return math.floor(x * 1000 + 0.5) / 1000 end
-    local d = {v = 1, rec = {}, fr = {}}
+    local d = {v = 1, rec = {}, fr = {}, marks = {}}
+    for mi, m in ipairs(W.Marks or {}) do d.marks[mi] = {math.floor(m.t * 1000 + 0.5) / 1000, "P" .. mi} end
     for i, e in ipairs(W.Rec) do
         local o = {r3(e.p.X), r3(e.p.Y), r3(e.p.Z), r3(e.t), e.st, e.j and 1 or 0, e.jp and 1 or 0, e.fl and 1 or 0}
         if e.lk then o[9] = r3(e.lk.X) o[10] = r3(e.lk.Z) end
@@ -52001,6 +53730,7 @@ function DH3.WSave(name)
         if not isfolder(DH3.WDir) then makefolder(DH3.WDir) end
         writefile(DH3.WPath(name), game:GetService("HttpService"):JSONEncode(d))
     end)
+    if ok then W.LoadedName = name end
     DH3.Status("AW", ok and ("Status: saved \"" .. name .. "\" (" .. #W.Rec .. " points)") or "Status: could not save")
     return ok
 end
@@ -52010,6 +53740,10 @@ function DH3.WLoad(name)
     if not ok or type(d) ~= "table" or type(d.rec) ~= "table" then DH3.Status("AW", "Status: could not open \"" .. tostring(name) .. "\"") return false end
     if W.Playing and DH3.PlayApi then DH3.PlayApi.Set(false) end
     W.Rec, W.Fr = {}, {}
+    W.Marks = {}
+    for _, m in ipairs(d.marks or {}) do
+        if type(m) == "table" and tonumber(m[1]) then W.Marks[#W.Marks + 1] = {t = tonumber(m[1])} end
+    end
     for i, o in ipairs(d.rec) do
         local e = {p = Vector3.new(o[1], o[2], o[3]), t = o[4], st = o[5], j = o[6] == 1, jp = o[7] == 1, fl = o[8] == 1}
         if o[9] then e.lk = Vector3.new(o[9], 0, o[10]) end
@@ -52021,7 +53755,123 @@ function DH3.WLoad(name)
         W.Fr[i] = {cf = CFrame.new(unpack(c)), v = Vector3.new(f[2], f[3], f[4]), rv = Vector3.new(f[5], f[6], f[7]), t = f[8], st = f[9]}
     end
     if DHX.WalkDraw then pcall(DHX.WalkDraw) end
-    DH3.Status("AW", "Status: loaded \"" .. name .. "\" (" .. #W.Rec .. " points). Press Play")
+    W.LoadedName = name
+    DH3.Status("AW", "Status: loaded \"" .. name .. "\" (" .. #W.Rec .. " points). Press Play. Use EDIT to cut it")
+    return true
+end
+-- ---------- Auto Walk share code ("DHW1:...") ----------
+-- plain text, no server. Only numbers and short words are read back, nothing from a code is ever run.
+DH3.WB = {A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"}
+function DH3.WB.Enc(str)
+    local A, out = DH3.WB.A, {}
+    for i = 1, #str, 3 do
+        local a, b, c = str:byte(i, i + 2)
+        local v = a * 65536 + (b or 0) * 256 + (c or 0)
+        local c1, c2 = math.floor(v / 262144) % 64, math.floor(v / 4096) % 64
+        local c3, c4 = math.floor(v / 64) % 64, v % 64
+        out[#out + 1] = A:sub(c1 + 1, c1 + 1) .. A:sub(c2 + 1, c2 + 1) .. (b and A:sub(c3 + 1, c3 + 1) or "") .. (c and A:sub(c4 + 1, c4 + 1) or "")
+    end
+    return table.concat(out)
+end
+function DH3.WB.Dec(str)
+    local map = {}
+    for i = 1, 64 do map[DH3.WB.A:byte(i)] = i - 1 end
+    local out, i = {}, 1
+    while i <= #str do
+        local b1, b2, b3, b4 = str:byte(i, i + 3)
+        local n1, n2 = map[b1], b2 and map[b2]
+        if not n1 or not n2 then return nil end
+        local n3, n4 = b3 and map[b3], b4 and map[b4]
+        if (b3 and not n3) or (b4 and not n4) then return nil end
+        local v = n1 * 262144 + n2 * 4096 + (n3 or 0) * 64 + (n4 or 0)
+        out[#out + 1] = string.char(math.floor(v / 65536) % 256)
+        if n3 then out[#out + 1] = string.char(math.floor(v / 256) % 256) end
+        if n4 then out[#out + 1] = string.char(v % 256) end
+        i = i + 4
+    end
+    return table.concat(out)
+end
+function DH3.WShare()
+    local W = DH3.Walk
+    if #(W.Rec or {}) < 2 then DH3.Status("AW", "Status: nothing recorded yet", Color3.fromRGB(255, 160, 80)) return nil end
+    local function q(x) return math.floor(x * 20 + 0.5) end
+    local states, sidx, flat, extra = {}, {}, {}, {}
+    local px, py, pz, pt = 0, 0, 0, 0
+    for i, e in ipairs(W.Rec) do
+        local x, y, z, t = q(e.p.X), q(e.p.Y), q(e.p.Z), math.floor((e.t or 0) * 100 + 0.5)
+        local st = e.st and tostring(e.st) or ""
+        if not sidx[st] then states[#states + 1] = st sidx[st] = #states end
+        local n = #flat
+        flat[n + 1], flat[n + 2], flat[n + 3], flat[n + 4] = x - px, y - py, z - pz, t - pt
+        flat[n + 5], flat[n + 6] = sidx[st], (e.j and 1 or 0) + (e.jp and 2 or 0) + (e.fl and 4 or 0)
+        px, py, pz, pt = x, y, z, t
+        if e.lk or e.em then
+            extra[#extra + 1] = {i, e.lk and math.floor(e.lk.X * 100 + 0.5) or 0, e.lk and math.floor(e.lk.Z * 100 + 0.5) or 0, e.em or "", e.lk and 1 or 0}
+        end
+    end
+    local marks = {}
+    for _, m in ipairs(W.Marks or {}) do marks[#marks + 1] = math.floor(m.t * 100 + 0.5) end
+    local ok, js = pcall(function() return game:GetService("HttpService"):JSONEncode({v = 1, s = states, d = flat, x = extra, m = marks}) end)
+    if not ok then return nil end
+    return "DHW1:" .. DH3.WB.Enc(js)
+end
+function DH3.WImport(code)
+    local W = DH3.Walk
+    local function bad(msg) DH3.Status("AW", "Status: " .. msg, Color3.fromRGB(255, 160, 80)) return false end
+    code = (tostring(code or ""):gsub("%s+", ""))
+    if code == "" then return bad("paste a code first") end
+    if #code > 2500000 then return bad("that code is too long") end
+    local body = code:match("^DHW1:([%w%-_]+)$")
+    if not body then return bad("that is not a DaffzHub Auto Walk code") end
+    if W.Recording or W.Playing then return bad("stop first, then import") end
+    local raw = DH3.WB.Dec(body)
+    if not raw then return bad("the code is damaged") end
+    local ok, p = pcall(function() return game:GetService("HttpService"):JSONDecode(raw) end)
+    if not ok or type(p) ~= "table" or p.v ~= 1 or type(p.d) ~= "table" or type(p.s) ~= "table" then return bad("the code is damaged or from a newer version") end
+    local d = p.d
+    local n = math.floor(#d / 6)
+    if n < 2 or n > 80000 or #d ~= n * 6 then return bad("the code is damaged") end
+    local states = {}
+    for i, st in ipairs(p.s) do
+        if i > 40 or type(st) ~= "string" or #st > 30 then return bad("the code is damaged") end
+        states[i] = (st ~= "" and st:gsub("[%c<>]", "")) or nil
+    end
+    local function num(x) if type(x) == "number" and x == x and math.abs(x) < 4e7 then return x end end
+    local rec = {}
+    local x, y, z, t = 0, 0, 0, 0
+    for i = 1, n do
+        local o = (i - 1) * 6
+        local dx, dy, dz, dt, si, fl = num(d[o + 1]), num(d[o + 2]), num(d[o + 3]), num(d[o + 4]), num(d[o + 5]), num(d[o + 6])
+        if not (dx and dy and dz and dt and si and fl) then return bad("the code is damaged") end
+        x, y, z, t = x + dx, y + dy, z + dz, t + math.max(dt, 0)
+        fl = math.floor(fl)
+        rec[i] = {p = Vector3.new(x / 20, y / 20, z / 20), t = t / 100, st = states[math.floor(si)], j = fl % 2 == 1, jp = math.floor(fl / 2) % 2 == 1, fl = math.floor(fl / 4) % 2 == 1}
+    end
+    if type(p.x) == "table" then
+        for _, ex in ipairs(p.x) do
+            if type(ex) == "table" then
+                local i = num(ex[1])
+                local e = i and rec[math.floor(i)]
+                if e then
+                    if ex[5] == 1 and num(ex[2]) and num(ex[3]) then e.lk = Vector3.new(ex[2] / 100, 0, ex[3] / 100) end
+                    local em = ex[4]
+                    if type(em) == "number" and em == math.floor(em) and em > 0 and em < 1e15 then e.em = em
+                    elseif type(em) == "string" and #em > 0 and #em <= 40 and em:match("^[%w_%- ]+$") then e.em = em end
+                end
+            end
+        end
+    end
+    local marks = {}
+    if type(p.m) == "table" then
+        for i, m in ipairs(p.m) do
+            if i > 200 then break end
+            if num(m) and m >= 0 then marks[#marks + 1] = {t = m / 100} end
+        end
+    end
+    W.Rec, W.Fr, W.Marks = rec, {}, marks
+    W.Cur, W.CurRec, W.LoadedName = 0, nil, nil
+    if DHX.WalkDraw then pcall(DHX.WalkDraw) end
+    DH3.Status("AW", "Status: imported " .. n .. " points (" .. DH3.WTimeFmt(t / 100) .. "). Press Play. It plays in normal mode")
     return true
 end
 function DH3.WRefresh()
@@ -52079,6 +53929,26 @@ function DHX.WalkFiles(sc)
         if DH3.WSave(tb.Text) then DH3.WRefresh() end
     end)
     DHX.Btn(brow, "Refresh list", Color3.fromRGB(70, 70, 70), UDim2.new(0.5, -12, 0, 28), UDim2.new(0.5, 4, 0, 6), function() DH3.WRefresh() end)
+    local cb = DHX.Input(sc, "Share code (paste a friend's code here, then Import)", "DHW1:...", "", function() end)
+    DH3.WCodeBox = cb
+    local srow = DHX.Card(sc, 40)
+    DHX.Btn(srow, "Copy my code", DHX.GREEN, UDim2.new(0.5, -12, 0, 28), UDim2.new(0, 8, 0, 6), function()
+        local code = DH3.WShare()
+        if not code then return end
+        local cp = setclipboard or toclipboard
+        if cp then
+            pcall(cp, code)
+            DH3.Status("AW", string.format("Status: code copied (%.0f KB)", #code / 1024))
+        else
+            cb.Text = code
+            DH3.Status("AW", "Status: your executor cannot copy, so the code is in the box. Select it and copy")
+        end
+    end)
+    DHX.Btn(srow, "Import code", Color3.fromRGB(50, 110, 200), UDim2.new(0.5, -12, 0, 28), UDim2.new(0.5, 4, 0, 6), function()
+        local t = cb.Text
+        if #t < 8 and type(getclipboard) == "function" then local okc, c = pcall(getclipboard) if okc and type(c) == "string" then t = c end end
+        if DH3.WImport(t) then cb.Text = "" end
+    end)
     DH3.WRefresh()
     DHMods.N = sc:GetAttribute("n") or DHMods.N
 end
@@ -52116,7 +53986,7 @@ function DHX.BuildWalkTab()
 
     local sc = DHX.MakeScroll(pg, UDim2.new(1, -16, 1, -8), UDim2.new(0, 8, 0, 4))
     DHX.WalkScroll = sc
-    DHX.MoveRows(DHMods.Scroll, "AUTO WALK", "ADMIN DETECTOR", sc)
+    DHX.MoveRows(DHMods.Scroll, "AUTO WALK", "DUMMY", sc)
     DHX.With(sc, function()
         DHX.StatusRow(sc, "AW")
         DHMods.AddToggle("Show Path Markers", "START and END markers and dots along the recorded path", function(on)
@@ -52133,7 +54003,9 @@ function DHX.BuildWalkTab()
         DHMods.AddToggle("Auto Walk Reminder", "There is no time limit when recording. Every 5 minutes the hub asks if you want to keep recording, so you do not forget it is running", function(on) DH3.Walk.Remind = on end)
         DH3.Walk.Remind = true
         pcall(function() DHMods.Reg["Auto Walk Reminder"].Set(true) end)
+        DHMods.AddToggle("Auto Walk Unlimited", "Recording stops at 2 hours. Switch this on to record without any limit (long recordings use more memory)", function(on) DH3.Walk.Unlimited = on end)
         DHMods.AddToggle("Auto Walk Reverse", "Play the recorded path backwards (from the END to the START)", function(on) DH3.Walk.Reverse = on end)
+        DHMods.AddToggle("Auto Walk Minimap", "A small map of the recorded path seen from above. Green = normal, red = jump or going up, blue = falling. The white dot is you", function(on) DHX.MiniSet(on) end)
         DHMods.AddToggle("Show Auto Walk Panel", "A small panel with REC, PLAY, STOP, LOOP, REV, FACE, EMOTE and CLEAR", function(on)
             if on then DH3.AWBuild().Visible = true elseif DH3.AWPanel then DH3.AWPanel.Visible = false end
         end)
@@ -54270,6 +56142,7 @@ function DHPanic.Sweep()
     end
     for _, f in ipairs(DHX and DHX.Offs or {}) do pcall(f) end
     DHPanic.Scan(SettingContent, DHPanic.SettingRows)
+    pcall(function() DHPanic.Scan(DHInfoSub and DHInfoSub.Page3) end)   -- Info > Tools (Admin Detector, Exploiter Detector)
     pcall(function() if DHMood and DHMood.Cur then DHMood.Stop() end end)
 end
 function DHPanic.Run()
@@ -54317,6 +56190,24 @@ DHChangelogTags = {
 }
 
 DHChangelog = {
+    {id = 29, date = "2026-12-17", title = "What's New", items = {
+        "DaffzHub 3.1 is here.",
+        {"Added", "Mods > God Mode has one options dropdown with ticks (No death, Touch immunity, Laser immunity, Kill parts off). Dropdowns can now pick several items."},
+        {"Added", "Auto Walk panel is simpler: REC, PLAY, PAUSE, STOP, LOOP, REV, a time slider (drag it to any minute, also while playing), and EDIT, MAP, OPTIONS, CLEAR. The extra switches (FACE, EMOTE, EXACT, FOLLOW, ASK, UNLIM) are under OPTIONS. STOP now keeps your place, so PLAY goes on from there, and the path line is drawn live while you record."},
+        {"Added", "Auto Walk PLAY FROM START or PLAY FROM NEAREST (under OPTIONS), a GUIDE button that explains Record, Play, Edit and Map, and colored buttons in the editor (ADD records on from the end, CUT< and CUT> remove the start or the end)."},
+        {"Added", "Auto Walk marks: in EDIT tap MARK at a good place (a blue line shows on the slider), jump between marks with < MARK and MARK >, remove one with DEL MARK, and start from the slider with PLAY FROM SLIDER. Marks are saved with the walk."},
+        {"Added", "Auto Walk share code: Copy my code and Import code (Travel > Auto Walk > Saved walks) give a recording to a friend as plain text. Exact frames are not shared, so it plays in normal mode."},
+        {"Added", "The update pop-up can now show what is new in the new version."},
+        {"Added", "Auto Walk path colours: green is normal, red is a jump or going up, blue is falling, with a smooth change between them. MAP shows the path from above, and EDIT opens a slider over the whole recording where you can mark A and B, KEEP or DEL that part, CUT before or after the slider and SAVE. Recording can go 2 hours, or without limit with UNLIM."},
+        {"Added", "Teleport, Spectate and Follow to a far player or NPC now work much better on big maps: the hub goes to the last place it saw them, waits for the map to load and looks again, with a loading message."},
+        {"Fixed", "Aimbot: the circle turns green when it has a target, and it no longer loses to the game camera as often. Hitbox no longer stops for everyone when one player breaks, and it comes back after a respawn."},
+        {"Added", "Library > Notes for your own notes. Info > Tools holds Admin Detector, Exploiter Detector and ED AI Check."},
+        {"Added", "Join from the Users list now says why it failed, and copies the join link when Roblox blocks a map of another creator."},
+        {"Changed", "The floating button has a new start place. Sub-tabs (Setting, Info, Report) share one look, and every dropdown has the same green style. The hub also asks the server less often."},
+        {"Fixed", "Card borders were cut at the sides, top and bottom (Mods, Combat, Music). Auto Walk no longer shows Mods rows. The Avatar > Copy sub-tab no longer stays grey."},
+        {"Fixed", "Some items failed to load for a short moment at start. They now try once more by themselves."},
+        "[Staff] Admins now ask the Owner for Block, Limit and the 3rd Warning (Requests tab). The Owner can Limit Message or ChatBot, add admins directly and answer requests. Kick has a 120 second wait.",
+    }},
     {id = 28, date = "2026-12-12", title = "What's New", items = {
         "DaffzHub 3.0 is here.",
         {"Added", "New Combat tab: Aimbot, Silent Aim and Hitbox Expander (it now follows the players every frame, so it works on more maps). Only Gun makes Aimbot and Silent Aim work only while you hold a gun. Reach Expander (melee) hits players from further away when you swing a tool."},
@@ -54356,31 +56247,6 @@ DHChangelog = {
         {"Fixed", "Avatar sub-tabs no longer slide down by themselves when you open them."},
         {"Fixed", "Flick works together with Shiftlock. Emote thumbnails that did not load are tried again."},
         {"Fixed", "Info tab: every title now stays above its own content. The ChatBot Copy and To game chat buttons look the same."},
-    }},
-    {id = 26, date = "2026-11-23", title = "What's New", items = {
-        "DaffzHub 2.0 is here.",
-        {"Added", "New main frame: a title bar with the tab name, live FPS, PING and PLAYER numbers (only the numbers are colored), and Hide, Delete and other buttons in rounded pills. All of it follows your theme."},
-        {"Added", "New notifications and confirmations: one shared look with a line that shrinks, an X outside the box, and a Yes button that takes the color of what it does."},
-        {"Added", "Mods > God Mode rewritten: health lock, no death, touch and laser immunity, and kill-part switch-off, each with its own option."},
-        {"Added", "Setting > Camera Mode: Third Person (Unlock) for maps that only allow first person, with camera height presets (Feet, Body, Normal, High, Sky) and a Lower / Higher step."},
-        {"Added", "Server seats: when many people are online, the server serves a limited number of players at a time. Everybody else still uses the whole hub, only Message, Online and ChatBot wait for a free seat. The Home tab shows the server status."},
-        {"Added", "ChatBot shows how many messages you have left today, and Control Player shows how many new players you can still ask."},
-        {"Added", "Setting > Reload GUI: closes DaffzHub and loads it again, with a confirmation."},
-        {"Fixed", "Custom FOV stays on after you die and respawn."},
-        {"Fixed", "Reload GUI no longer freezes the camera, and the Character, Message and Translate sub-tabs slide sideways instead of being cut off."},
-        {"Fixed", "Third Person (Unlock) now stays on when you walk into a room or map that locks the camera again."},
-        {"Fixed", "Pages no longer get stuck without scrolling after you move a slider (Visual, Theme and all other sliders)."},
-        {"Added", "Setting > Map Scan (read only): lists scripts and remotes with names like anticheat, detect, ban, kick or admin. It only lists them, it changes nothing."},
-        {"Added", "Player: the number of people shows as Online n/Max and is colored by how full the server is."},
-        {"Added", "Limits, kept on the server per account: Message 80 per 24 hours, Control Player 2 different players per 24 hours, ChatBot 20 per 24 hours (tighter when the server is busy). Your own API key is not limited."},
-        {"Added", "Message filter: rude words and selling or buying accounts are blocked. 4 blocked messages in 24 hours give a 2 hour block."},
-        {"Added", "Exploiter Detector is smarter: it reads the game first (sprint, morph, jetpack, teleport, combat) and adjusts its limits, keeps a 10 second recording of every player, and also checks fake Emote, Animation spam and Teleport loops. Flagged players are checked again later and cleared if they are clean. New: an AI looks at flagged players and says likely, unsure or unlikely (only numbers are sent, 40 checks per account per day, switch it in Setting > ED AI Check). It only marks players, it never acts on them."},
-        {"Added", "Two servers at the same time: each player gets one of them and the other is the backup, so Message, Online and ChatBot keep working when one server is busy or down."},
-        {"Changed", "Loading is smoother: DaffzHub loads in small steps, so the phone no longer freezes near the end, and changing a theme no longer stutters."},
-        {"Changed", "Buttons no longer say | ON / | OFF. The name stays and the color shows the state. Sliders now look and work the same everywhere, and the page no longer scrolls while you drag one."},
-        {"Changed", "Anti Sit, Instant Prompt, Jump Button Setting, Camera Sensitivity, Report System and Unfreeze / Un-Ice are no longer marked Testing."},
-        {"Fixed", "Anti Sit keeps working after you respawn, and it no longer destroys the seat. Instant Prompt also works on maps that keep resetting the hold time."},
-        {"Fixed", "Report System: the card colors come back after you clear the search."},
     }},
 }
 
@@ -54442,14 +56308,20 @@ function DHWhatsNew()
         -- plain text notes (no category) come first
         for _, it in ipairs(entry.items) do
             if type(it) == "string" then
-                Line("•  " .. Esc(it), 12, gray, Enum.Font.Gotham)
+                local so = string.sub(it, 1, 8) == "[Staff] "
+                local l = Line("•  " .. Esc(so and string.sub(it, 9) or it), 12, gray, Enum.Font.Gotham)
+                if so and DHStaffGate then DHStaffGate.Add(l) end
             end
         end
         -- then one colored line per item, in the order of the categories
         for _, tg in ipairs(DHChangelogTags) do
             for _, it in ipairs(entry.items) do
                 if type(it) == "table" and it[1] == tg.key then
-                    Line('<font color="' .. Hex(tg.color) .. '">●  ' .. tg.key .. ":</font>  " .. Esc(tostring(it[2])), 12, gray, Enum.Font.Gotham)
+                    local txt = tostring(it[2])
+                    local so = string.sub(txt, 1, 8) == "[Staff] "
+                    if so then txt = string.sub(txt, 9) end
+                    local l = Line('<font color="' .. Hex(tg.color) .. '">●  ' .. tg.key .. ":</font>  " .. Esc(txt), 12, gray, Enum.Font.Gotham)
+                    if so and DHStaffGate then DHStaffGate.Add(l) end
                 end
             end
         end
@@ -54689,7 +56561,10 @@ function DHUpdate.Watch()
             local ver = string.match(raw, "^%s*(%d[%d%.]*)")
             if ver and DHUpdate.Newer(ver, DHVersionNumber) and DHUpdate.Asked ~= ver then
                 DHUpdate.Asked = ver
-                pcall(ShowConfirmPopup, "DaffzHub " .. ver .. " is out (you have " .. DHVersionNumber .. ").\nUpdate now? Every feature you turned on goes off and the hub reloads.",
+                -- optional line in version.txt: notes=what is new (short, plain text)
+                local notes = string.match(raw, "[\r\n]%s*notes=([^\r\n]+)")
+                notes = notes and (notes:gsub("[%c<>]", ""):sub(1, 160)) or nil
+                pcall(ShowConfirmPopup, "DaffzHub " .. ver .. " is out (you have " .. DHVersionNumber .. ")." .. ((notes and notes ~= "") and ("\nNew: " .. notes) or "") .. "\nUpdate now? Every feature you turned on goes off and the hub reloads.",
                     Color3.fromRGB(40, 150, 60),
                     function() DHUpdate.Reload() end,
                     function() pcall(function() if DHAlertToast then DHAlertToast("Update later: Setting > Reload GUI", Color3.fromRGB(60, 200, 90), 4) end end) end,
