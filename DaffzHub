@@ -39887,8 +39887,11 @@ function BuildOtherSettings()
             pcall(function() av.Image = PS:GetUserThumbnailAsync(Player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48) end)
         end)
 
-        local CW, CH = 300, 332
-        local CHM = 398
+        local CW, CH = 300, 308
+        local CHM = 366
+        local CHT = 316
+        local tight = false
+        local gfs = {}
         local hadMusic = false
         local card = Instance.new("Frame", statLabel)
         card.Name = "DH_IslandCard"
@@ -39979,18 +39982,18 @@ function BuildOtherSettings()
         end
 
         local gbox = Instance.new("Frame", inner)
-        gbox.Position = UDim2.new(0, 14, 0, 212)
-        gbox.Size = UDim2.new(0, CW - 28, 0, 46)
+        gbox.Position = UDim2.new(0, 14, 0, 210)
+        gbox.Size = UDim2.new(0, CW - 28, 0, 38)
         gbox.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
         gbox.BorderSizePixel = 0
         gbox.ZIndex = 22
         Instance.new("UICorner", gbox).CornerRadius = UDim.new(0, 9)
         do local gs = Instance.new("UIStroke", gbox) gs.Color = GREEN gs.Thickness = 1 end
-        lab(gbox, "Game", 10, 3, 50, 20, 11, Enum.Font.Gotham, DIM)
-        lab(gbox, "Server", 10, 23, 50, 20, 11, Enum.Font.Gotham, DIM)
-        local gname = lab(gbox, tostring(game.Name), 60, 3, CW - 28 - 70, 20, 12)
+        lab(gbox, "Game", 10, 1, 50, 18, 11, Enum.Font.Gotham, DIM)
+        lab(gbox, "Server", 10, 19, 50, 18, 11, Enum.Font.Gotham, DIM)
+        local gname = lab(gbox, tostring(game.Name), 60, 1, CW - 28 - 70, 18, 12)
         gname.TextTruncate = Enum.TextTruncate.AtEnd
-        local sname = lab(gbox, "-", 60, 23, CW - 28 - 70, 20, 12)
+        local sname = lab(gbox, "-", 60, 19, CW - 28 - 70, 18, 12)
         task.spawn(function()
             pcall(function()
                 local info = game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
@@ -40005,8 +40008,9 @@ function BuildOtherSettings()
             local tw = (CW - 36) / 2
             local gx = 14 + (gi - 1) * (tw + 8)
             local gf = Instance.new("Frame", inner)
-            gf.Position = UDim2.new(0, gx, 0, 264)
-            gf.Size = UDim2.new(0, tw, 0, 54)
+            gf.Position = UDim2.new(0, gx, 0, 254)
+            gf.Size = UDim2.new(0, tw, 0, 44)
+            gfs[#gfs + 1] = gf
             gf.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
             gf.BorderSizePixel = 0
             gf.ZIndex = 22
@@ -40050,7 +40054,7 @@ function BuildOtherSettings()
                 local b = g.bars[i]
                 if v then
                     b.Visible = true
-                    b.Size = UDim2.new(0, b.Size.X.Offset, 0, math.max(2, math.floor(math.clamp(v / maxv, 0, 1) * 30)))
+                    b.Size = UDim2.new(0, b.Size.X.Offset, 0, math.max(2, math.floor(math.clamp(v / maxv, 0, 1) * 22)))
                     b.BackgroundColor3 = colorFn(v)
                 else
                     b.Visible = false
@@ -40063,8 +40067,8 @@ function BuildOtherSettings()
         end
 
         local mbox = Instance.new("Frame", inner)
-        mbox.Position = UDim2.new(0, 14, 0, 324)
-        mbox.Size = UDim2.new(0, CW - 28, 0, 62)
+        mbox.Position = UDim2.new(0, 14, 0, 304)
+        mbox.Size = UDim2.new(0, CW - 28, 0, 52)
         mbox.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
         mbox.BorderSizePixel = 0
         mbox.ZIndex = 22
@@ -40074,8 +40078,8 @@ function BuildOtherSettings()
         local mname = lab(mbox, "", 10, 4, 150, 18, 11, Enum.Font.GothamBold, DIM)
         local mtime = lab(mbox, "0:00 / 0:00", CW - 28 - 120, 4, 110, 18, 11, Enum.Font.GothamBold, Color3.new(1, 1, 1), Enum.TextXAlignment.Right)
         local pbtn = Instance.new("TextButton", mbox)
-        pbtn.Position = UDim2.new(0, 8, 0, 26)
-        pbtn.Size = UDim2.new(0, 30, 0, 30)
+        pbtn.Position = UDim2.new(0, 8, 0, 20)
+        pbtn.Size = UDim2.new(0, 28, 0, 28)
         pbtn.BackgroundColor3 = GREEN
         pbtn.BorderSizePixel = 0
         pbtn.AutoButtonColor = true
@@ -40087,7 +40091,7 @@ function BuildOtherSettings()
         Instance.new("UICorner", pbtn).CornerRadius = UDim.new(1, 0)
         pbtn.MouseButton1Click:Connect(function() pcall(DHMusic.PlayPause) end)
         local mtrack = Instance.new("Frame", mbox)
-        mtrack.Position = UDim2.new(0, 48, 0, 38)
+        mtrack.Position = UDim2.new(0, 48, 0, 31)
         mtrack.Size = UDim2.new(0, CW - 28 - 48 - 14, 0, 6)
         mtrack.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
         mtrack.BorderSizePixel = 0
@@ -40108,8 +40112,8 @@ function BuildOtherSettings()
         mknob.ZIndex = 25
         Instance.new("UICorner", mknob).CornerRadius = UDim.new(1, 0)
         local mhit = Instance.new("TextButton", mbox)
-        mhit.Position = UDim2.new(0, 48, 0, 26)
-        mhit.Size = UDim2.new(0, CW - 28 - 48 - 14, 0, 30)
+        mhit.Position = UDim2.new(0, 48, 0, 20)
+        mhit.Size = UDim2.new(0, CW - 28 - 48 - 14, 0, 28)
         mhit.BackgroundTransparency = 1
         mhit.Text = ""
         mhit.AutoButtonColor = false
@@ -40138,7 +40142,19 @@ function BuildOtherSettings()
                 local sd = DHMusic.Snd()
                 if sd and sd.Parent and sd.TimeLength > 0 then sd.TimePosition = mRatio * sd.TimeLength end
             end})
-        local function curH() return hadMusic and CHM or CH end
+        local function fit()
+            local sc = DHSt.Scale or 1
+            local vh = ScreenGui.AbsoluteSize.Y
+            local t = vh > 100 and (CHM * sc + 24 > vh)
+            if t ~= tight then tight = t end
+            for _, g in ipairs(gfs) do g.Visible = not (tight and hadMusic) end
+            mbox.Position = UDim2.new(0, 14, 0, (tight and hadMusic) and 254 or 304)
+        end
+        local function curH()
+            pcall(fit)
+            if not hadMusic then return CH end
+            return tight and CHT or CHM
+        end
         local function updateMusic()
             local sd = DHMusic.Snd and DHMusic.Snd()
             local has = sd ~= nil and sd.Parent ~= nil and sd.TimeLength > 0
@@ -40150,6 +40166,7 @@ function BuildOtherSettings()
             end
             if has ~= hadMusic then
                 hadMusic = has
+                pcall(fit)
                 if card.Visible and card.Size.Y.Offset > 40 then
                     TS:Create(card, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, CW, 0, curH())}):Play()
                 end
