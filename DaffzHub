@@ -5033,6 +5033,17 @@ function DHStats.Ping()
     end
 end
 
+DHStats.LastPing = 0
+function DHStats.Refresh()
+    if os.clock() - DHStats.LastPing < 45 then return end
+    DHStats.LastPing = os.clock()
+    task.spawn(function() pcall(DHStats.Ping) end)
+end
+pcall(function()
+    InfoContent:GetPropertyChangedSignal("Visible"):Connect(function()
+        if InfoContent.Visible then DHStats.Refresh() end
+    end)
+end)
 DHStats.Labels = {}
 function DHStats.Card(title, rows, noteText)
     CreateSectionLabel(title)
@@ -5153,6 +5164,7 @@ DHStats.Card("USED DAFFZHUB", {
 task.spawn(function()
     task.wait(3)
     while ScreenGui and ScreenGui.Parent do
+        DHStats.LastPing = os.clock()
         pcall(DHStats.Ping)
         task.wait(300)
     end
@@ -31146,6 +31158,7 @@ end
 function BuildModsAirSpeed()
     if not DHMods.Scroll then return end
     DHMods.AddSlider("Air Speed", 1, 10, 1.6, 0.1, "%.1fx", function(v) DHMods.AirMult = v end)
+    DHMods.AirOrder = DHMods.N
 end
 
 pcall(BuildModsAirSpeed)
@@ -54923,10 +54936,26 @@ pcall(function()
     end
     local ms = DHMods.MvScroll
     if ms and DHMods.MvFrom and DHMods.MvTo then
+        local sg = nil
         for _, c in ipairs(ms:GetChildren()) do
             if c:IsA("GuiObject") and c.LayoutOrder > DHMods.MvFrom and c.LayoutOrder <= DHMods.MvTo then
-                c.LayoutOrder = 10 + c.LayoutOrder - DHMods.MvFrom
-                c.Parent = sc
+                for _, d in ipairs(c:GetChildren()) do
+                    if d:IsA("TextLabel") and d.Text == "Speed Glitch" then sg = c.LayoutOrder end
+                end
+            end
+        end
+        for _, c in ipairs(ms:GetChildren()) do
+            if c:IsA("GuiObject") then
+                local lo = c.LayoutOrder
+                if lo > DHMods.MvFrom and lo <= DHMods.MvTo then
+                    local n = 10 + lo - DHMods.MvFrom
+                    if sg and lo > sg then n = n + 1 end
+                    c.LayoutOrder = n
+                    c.Parent = sc
+                elseif DHMods.AirOrder and lo == DHMods.AirOrder then
+                    c.LayoutOrder = 10 + ((sg or DHMods.MvTo) - DHMods.MvFrom) + 1
+                    c.Parent = sc
+                end
             end
         end
     end
